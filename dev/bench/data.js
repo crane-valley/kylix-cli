@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796600169951,
+  "lastUpdate": 1796600173344,
   "repoUrl": "https://github.com/crane-valley/kylix-cli",
   "entries": {
     "Benchmark (x86_64-linux)": [
@@ -24181,6 +24181,192 @@ window.BENCHMARK_DATA = {
             "name": "SLH-DSA-SHAKE-256f/verify",
             "value": 3179313,
             "range": "± 3642",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "kiyoaki.tsurutani@gmail.com",
+            "name": "Kiyoaki Tsurutani",
+            "username": "kiyoaki"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6a5e2b9c8fb87bee730eea789e9d6d87c0d9a4ee",
+          "message": "fix!: keep shared secrets off stdout and write secret files owner-only on every platform (#77)\n\n* fix!: keep shared secrets off stdout and write secret files owner-only on every platform\n\nencaps and decaps printed the shared secret to stdout; it now goes to --secret-file or, labelled, to stderr. Secret files are staged in an owner-only temp file and renamed into place on Windows as well as Unix (protected owner-only DACL, warning on volumes without ACLs), temp files are removed on failure, and keygen stages both files before replacing either. PEM input must carry the label the operation expects, PEM text for secrets is built in one zeroized allocation, a hex key read as base64 gets a pointed error, and sign/verify --algo accept only signature algorithms.\n\nBREAKING CHANGE: the shared secret is no longer written to stdout, and PEM inputs with a label that does not match the operation are rejected.\n\n* fix(cli): print the shared secret only to a terminal\n\nWithout --secret-file, encaps and decaps wrote the shared secret to stderr, which a CI log or a 2> redirect captures with exit code 0. They now print it only when stderr is a terminal (decaps: stdout too) and otherwise refuse before doing any work.\n\nencaps writes the secret to its owner-only temp file before the ciphertext is emitted and renames it afterwards, so an unwritable secret path fails first and a failed ciphertext write leaves an existing secret file unchanged. --secret-file may not be the same file as another input or output of the command, checked again once the ciphertext file exists. Secret-key decode errors no longer quote the offending character or its position.",
+          "timestamp": "2026-12-07T08:29:38+09:00",
+          "tree_id": "343a293dad3ca13dc357486b99513be86aaa2c26",
+          "url": "https://github.com/crane-valley/kylix-cli/commit/6a5e2b9c8fb87bee730eea789e9d6d87c0d9a4ee"
+        },
+        "date": 1796600172796,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "ML-DSA-44/keygen",
+            "value": 61918,
+            "range": "± 86",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-DSA-44/sign",
+            "value": 129246,
+            "range": "± 101",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-DSA-44/verify",
+            "value": 69480,
+            "range": "± 235",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-DSA-65/keygen",
+            "value": 112301,
+            "range": "± 691",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-DSA-65/sign",
+            "value": 625593,
+            "range": "± 473",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-DSA-65/verify",
+            "value": 111271,
+            "range": "± 109",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-DSA-87/keygen",
+            "value": 173226,
+            "range": "± 688",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-DSA-87/sign",
+            "value": 484087,
+            "range": "± 1082",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-DSA-87/verify",
+            "value": 185913,
+            "range": "± 981",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-512/keygen",
+            "value": 18005,
+            "range": "± 27",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-512/encaps",
+            "value": 20334,
+            "range": "± 16",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-512/decaps",
+            "value": 27686,
+            "range": "± 34",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-768/keygen",
+            "value": 30596,
+            "range": "± 47",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-768/encaps",
+            "value": 33106,
+            "range": "± 53",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-768/decaps",
+            "value": 43998,
+            "range": "± 30",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-1024/keygen",
+            "value": 48597,
+            "range": "± 66",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-1024/encaps",
+            "value": 50814,
+            "range": "± 56",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "ML-KEM-1024/decaps",
+            "value": 66242,
+            "range": "± 72",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-128f/keygen",
+            "value": 1410442,
+            "range": "± 1177",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-128f/sign",
+            "value": 33487195,
+            "range": "± 20463",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-128f/verify",
+            "value": 2052097,
+            "range": "± 1542",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-192f/keygen",
+            "value": 2138861,
+            "range": "± 1331",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-192f/sign",
+            "value": 57415451,
+            "range": "± 40364",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-192f/verify",
+            "value": 3106261,
+            "range": "± 3479",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-256f/keygen",
+            "value": 5861288,
+            "range": "± 5542",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-256f/sign",
+            "value": 122439373,
+            "range": "± 139233",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "SLH-DSA-SHAKE-256f/verify",
+            "value": 3178081,
+            "range": "± 4660",
             "unit": "ns/iter"
           }
         ]
