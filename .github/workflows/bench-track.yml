@@ -34,6 +34,9 @@ jobs:
       - name: Run benchmarks
         shell: bash
         run: |
+          # rust-cache restores target/criterion as directories without their files, and
+          # Criterion then prints a baseline load error into the middle of each bencher line.
+          rm -rf target/criterion
           cargo bench --locked -p kylix-bench --bench ml_kem --bench ml_dsa --bench slh_dsa -- --output-format bencher | tee output.txt
 
       - name: Upload benchmark output
