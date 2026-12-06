@@ -101,7 +101,12 @@ kylix bench -a ml-kem-768 -i 1000
 
 # Compare with external tools (OpenSSL, liboqs)
 kylix bench -a ml-kem-768 --compare
+
+# Compare with OpenSSL
+kylix bench -a ml-kem-768 --compare --with openssl
 ```
+
+OpenSSL (3.5+) figures come from its own in-process `openssl speed` (which runs 1 second per operation regardless of `-i`), and liboqs figures come from its `speed_kem`/`speed_sig` tools. Each tool uses its own timing loop and inputs, so small differences are noise.
 
 ### Shell Completions
 

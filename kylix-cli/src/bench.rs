@@ -6,7 +6,7 @@ mod external;
 mod in_process;
 mod report;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use clap::ValueEnum;
 use kylix_bench::BenchmarkReport;
 use std::fs;
@@ -14,8 +14,21 @@ use std::path::PathBuf;
 
 use crate::cli::Algorithm;
 use external::{detect_external_tools, run_external_benchmarks, ExternalBenchResult};
-use in_process::{bench_ml_dsa, bench_ml_kem, bench_slh_dsa};
+use in_process::bench_algorithm;
 use report::format_comparison_table;
+
+// Every per-iteration timing is kept in memory (16 bytes each), so the
+// iteration count needs a ceiling; 1M already takes hours for SLH-DSA.
+pub const MAX_ITERATIONS: u64 = 1_000_000;
+
+/// External implementation to compare against.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum CompareTool {
+    /// OpenSSL 3.5+ (`openssl speed`)
+    Openssl,
+    /// liboqs speed_kem/speed_sig
+    Liboqs,
+}
 
 /// Report output format for benchmarks.
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
@@ -35,13 +48,9 @@ pub fn cmd_bench(
     output: Option<&PathBuf>,
     report_format: ReportFormat,
     compare: bool,
-    with: Option<&Vec<String>>,
+    with: Option<&Vec<CompareTool>>,
     verbose: bool,
 ) -> Result<()> {
-    if iterations == 0 {
-        bail!("Iterations must be at least 1");
-    }
-
     if verbose {
         eprintln!("Running benchmarks with {} iterations...", iterations);
     }
@@ -87,15 +96,7 @@ pub fn cmd_bench(
             eprintln!("Benchmarking {}...", algo);
         }
 
-        let results = if algo.is_kem() {
-            bench_ml_kem(*algo, iterations)
-        } else if algo.is_slh_dsa() {
-            bench_slh_dsa(*algo, iterations)
-        } else {
-            bench_ml_dsa(*algo, iterations)
-        };
-
-        for result in results {
+        for result in bench_algorithm(*algo, iterations) {
             report.add_result(result);
         }
 

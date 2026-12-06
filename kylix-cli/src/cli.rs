@@ -170,7 +170,12 @@ pub(crate) enum Commands {
         algo: Option<Algorithm>,
 
         /// Number of iterations
-        #[arg(short, long, default_value = "1000")]
+        #[arg(
+            short,
+            long,
+            default_value = "1000",
+            value_parser = clap::value_parser!(u64).range(1..=crate::bench::MAX_ITERATIONS)
+        )]
         iterations: u64,
 
         /// Output file for results (stdout if not specified)
@@ -185,9 +190,9 @@ pub(crate) enum Commands {
         #[arg(long)]
         compare: bool,
 
-        /// Specific tools to compare with (comma-separated: openssl,liboqs)
-        #[arg(long, value_delimiter = ',')]
-        with: Option<Vec<String>>,
+        /// Specific tools to compare with (comma-separated)
+        #[arg(long, value_enum, value_delimiter = ',', requires = "compare")]
+        with: Option<Vec<crate::bench::CompareTool>>,
     },
 }
 
