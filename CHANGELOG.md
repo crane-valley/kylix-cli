@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ML-KEM constant-time arithmetic**: Remove secret-dependent division (KyberSlash class; affected `opt-level` 0 and `z` builds).
 - **Secret-absorbing state cleanup**: Wipe secret-absorbing hash state and intermediate secret buffers in ML-KEM, ML-DSA, and SLH-DSA.
 - **ML-DSA KeyGen**: Fix the `Power2Round` input so keys from a small fraction of seeds now match FIPS 204.
+- **Release build provenance attestations**: Release artifacts built after this change carry GitHub build provenance attestations: the platform archives and their checksum files, the installer scripts (`kylix-cli-installer.sh`, `kylix-cli-installer.ps1`), `sha256.sum`, and the source tarball. Releases v0.5.3 and earlier have none.
+- **CI and release workflow hardening**: Apply least-privilege tokens (only the job that creates the GitHub release can write), pin all actions by commit SHA, checksum-verify cargo-dist tooling before it runs, restrict release triggers to `v*` version tags, isolate benchmark publishing from code that runs dependencies, run a `cargo audit` workflow on dependency changes and weekly, and build CI with `--locked`.
+- **Dependencies**: Update `rand` 0.9.2 -> 0.9.5 (RUSTSEC-2026-0097) and `crossbeam-epoch` 0.9.18 -> 0.9.20 (RUSTSEC-2026-0204, dev dependency).
 
 ## [0.5.3] - 2026-02-11
 

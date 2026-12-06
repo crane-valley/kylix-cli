@@ -28,6 +28,27 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/crane-valley/kylix-cli/
 powershell -ExecutionPolicy ByPass -c "irm https://github.com/crane-valley/kylix-cli/releases/latest/download/kylix-cli-installer.ps1 | iex"
 ```
 
+### Verifying a release
+
+Releases published after v0.5.3 can be verified using GitHub build provenance attestations, which cover the release archives and the installer scripts. Releases v0.5.3 and earlier have no attestations.
+
+```sh
+gh attestation verify <downloaded-file> --repo crane-valley/kylix-cli
+
+# Optionally verify the signer workflow:
+gh attestation verify <downloaded-file> --repo crane-valley/kylix-cli \
+  --signer-workflow crane-valley/kylix-cli/.github/workflows/release.yml
+```
+
+To verify an installer, download it, verify it, and then run it instead of piping it into a shell:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf -o kylix-cli-installer.sh \
+  https://github.com/crane-valley/kylix-cli/releases/latest/download/kylix-cli-installer.sh
+gh attestation verify kylix-cli-installer.sh --repo crane-valley/kylix-cli \
+  && sh kylix-cli-installer.sh
+```
+
 ### From Source
 
 ```sh
