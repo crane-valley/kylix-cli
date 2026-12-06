@@ -166,6 +166,7 @@ pub(crate) fn require_pem_label(
 fn decode_pem(
     data: &str,
     what: &str,
+    input: InputFormat,
     accepted: &[&'static str],
 ) -> Result<(Vec<u8>, &'static str)> {
     // Normalize CRLF to LF so that trailing \r doesn't corrupt header/footer
@@ -223,6 +224,7 @@ fn decode_pem(
     let b64 = Zeroizing::new(lines[1..lines.len() - 1].join(""));
     let bytes = BASE64
         .decode(b64.as_bytes())
+        .map_err(|err| decoder_error(err, input, what, "base64"))
         .context("Failed to decode PEM base64 content")?;
     Ok((bytes, label))
 }
@@ -254,6 +256,7 @@ impl FormatFlag {
 pub(crate) struct InputFormat {
     format: Option<OutputFormat>,
     flag: FormatFlag,
+    secret: bool,
 }
 
 impl InputFormat {
@@ -261,6 +264,7 @@ impl InputFormat {
         Self {
             format,
             flag: FormatFlag::Format,
+            secret: false,
         }
     }
 
@@ -269,9 +273,33 @@ impl InputFormat {
             Some(_) => Self {
                 format: key_format,
                 flag: FormatFlag::KeyFormat,
+                secret: false,
             },
             None => Self::artifact(format),
         }
+    }
+
+    pub(crate) fn secret_key(
+        key_format: Option<OutputFormat>,
+        format: Option<OutputFormat>,
+    ) -> Self {
+        Self {
+            secret: true,
+            ..Self::key(key_format, format)
+        }
+    }
+}
+
+// The hex and base64 decoder errors quote the offending character and its offset, which for a
+// secret key is key material.
+fn decoder_error<E>(err: E, input: InputFormat, what: &str, encoding: &str) -> anyhow::Error
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    if input.secret {
+        anyhow::anyhow!("The {what} is not valid {encoding}")
+    } else {
+        err.into()
     }
 }
 
@@ -327,7 +355,7 @@ pub(crate) fn decode_input(
     let mut hex_hint = HexHint(None);
     let (bytes, pem_label) = match input.format {
         Some(OutputFormat::Pem) => {
-            let (bytes, label) = decode_pem(data, what, pem_labels).map_err(|err| {
+            let (bytes, label) = decode_pem(data, what, input, pem_labels).map_err(|err| {
                 if err.is::<WrongPemLabel>() {
                     err
                 } else {
@@ -337,13 +365,14 @@ pub(crate) fn decode_input(
             (bytes, Some(label))
         }
         Some(OutputFormat::Hex) => {
-            let bytes = hex::decode(data).map_err(|err| explicit_failure(err.into(), "hex"))?;
+            let bytes = hex::decode(data)
+                .map_err(|err| explicit_failure(decoder_error(err, input, what, "hex"), "hex"))?;
             (bytes, None)
         }
         Some(OutputFormat::Base64) => {
-            let bytes = BASE64
-                .decode(data)
-                .map_err(|err| explicit_failure(err.into(), "base64"))?;
+            let bytes = BASE64.decode(data).map_err(|err| {
+                explicit_failure(decoder_error(err, input, what, "base64"), "base64")
+            })?;
             if looks_like_hex(data) {
                 hex_hint = HexHint(Some((what, input.flag)));
             }
@@ -351,7 +380,7 @@ pub(crate) fn decode_input(
         }
         None => {
             if data.starts_with("-----BEGIN") {
-                let (bytes, label) = decode_pem(data, what, pem_labels).map_err(|err| {
+                let (bytes, label) = decode_pem(data, what, input, pem_labels).map_err(|err| {
                     if err.is::<WrongPemLabel>() {
                         err
                     } else {
@@ -360,13 +389,17 @@ pub(crate) fn decode_input(
                 })?;
                 (bytes, Some(label))
             } else if looks_like_hex(data) {
-                let bytes =
-                    hex::decode(data).context("Auto-detected hex format, but failed to decode")?;
+                let bytes = hex::decode(data)
+                    .map_err(|err| decoder_error(err, input, what, "hex"))
+                    .context("Auto-detected hex format, but failed to decode")?;
                 (bytes, None)
             } else {
-                let bytes = BASE64.decode(data).context(
-                    "Auto-detected base64 format, but failed to decode. If you know the input format, try specifying it with --format.",
-                )?;
+                let bytes = BASE64
+                    .decode(data)
+                    .map_err(|err| decoder_error(err, input, what, "base64"))
+                    .context(
+                        "Auto-detected base64 format, but failed to decode. If you know the input format, try specifying it with --format.",
+                    )?;
                 (bytes, None)
             }
         }
@@ -376,6 +409,104 @@ pub(crate) fn decode_input(
         pem_label,
         hex_hint,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KemCommand {
+    Encaps,
+    Decaps,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotATerminal {
+    Stderr,
+    Stdout,
+}
+
+impl std::fmt::Display for NotATerminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reason = match self {
+            NotATerminal::Stderr => "stderr is not a terminal",
+            NotATerminal::Stdout => {
+                "stdout is not a terminal, and the shared secret is never written to stdout"
+            }
+        };
+        write!(
+            f,
+            "Refusing to print the shared secret: {reason}. \
+             Pass --secret-file <path> to write it to a file instead."
+        )
+    }
+}
+
+impl std::error::Error for NotATerminal {}
+
+/// Without `--secret-file` the shared secret may only be printed to a terminal: a redirected
+/// stderr is a CI log or a file.
+pub(crate) fn shared_secret_sink(
+    command: KemCommand,
+    secret_file: bool,
+    stderr_is_terminal: bool,
+    stdout_is_terminal: bool,
+) -> Result<(), NotATerminal> {
+    if secret_file {
+        return Ok(());
+    }
+    if !stderr_is_terminal {
+        return Err(NotATerminal::Stderr);
+    }
+    // A redirected stdout is where a 0.5.3 script expects the secret from decaps. For encaps it
+    // carries the ciphertext.
+    if command == KemCommand::Decaps && !stdout_is_terminal {
+        return Err(NotATerminal::Stdout);
+    }
+    Ok(())
+}
+
+fn comparable_path(path: &Path) -> Result<PathBuf> {
+    let Some(name) = path.file_name() else {
+        bail!("Path does not contain a valid filename: {}", path.display());
+    };
+    if let Ok(resolved) = fs::canonicalize(path) {
+        return Ok(resolved);
+    }
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    Ok(match fs::canonicalize(parent) {
+        Ok(dir) => dir.join(name),
+        Err(_) => path.to_path_buf(),
+    })
+}
+
+// Best effort: a path that does not exist yet can only be compared as written, so aliases that
+// the file system would resolve (non-ASCII case, Windows trailing dots) are missed. ASCII case is
+// ignored where file systems usually ignore it.
+fn is_same_file(first: &Path, second: &Path) -> Result<bool> {
+    let first = comparable_path(first)?;
+    let second = comparable_path(second)?;
+    Ok(if cfg!(any(windows, target_os = "macos")) {
+        first.as_os_str().eq_ignore_ascii_case(second.as_os_str())
+    } else {
+        first == second
+    })
+}
+
+/// The secret file replaces whatever is at its path, which must not be another input or output of
+/// the same command.
+pub(crate) fn ensure_distinct_from_secret_file(
+    secret_file: &Path,
+    flag: &str,
+    other: &Path,
+) -> Result<()> {
+    if is_same_file(secret_file, other)? {
+        bail!(
+            "--secret-file and {flag} refer to the same file: {}",
+            secret_file.display()
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn write_secret_to_stderr(label: &str, secret: &str) -> io::Result<()> {
@@ -495,20 +626,15 @@ impl PendingFile {
     /// The temp file is only accessible to the current user from the moment it is created
     /// (mode 0o600 on Unix, owner-only protected DACL on Windows where the volume has ACLs).
     pub(crate) fn secret(dest: &Path, content: &str) -> Result<Self> {
-        #[cfg(not(any(unix, windows)))]
-        eprintln!(
-            "Warning: file permissions cannot be restricted on this platform. Secret file '{}' may be readable by other users.",
-            dest.display()
-        );
-        Self::prepare(dest, content.as_bytes(), Protection::OwnerOnly)
-            .with_context(|| format!("Failed to write secret file: {}", dest.display()))
+        ReservedSecretFile::create(dest)?.write(content)
     }
 
     pub(crate) fn public(dest: &Path, content: &str) -> Result<Self> {
-        Self::prepare(dest, content.as_bytes(), Protection::Inherited)
+        let temp = Self::reserve(dest, Protection::Inherited)?;
+        Self::filled(temp, dest, content.as_bytes())
     }
 
-    fn prepare(dest: &Path, content: &[u8], protection: Protection) -> Result<Self> {
+    fn reserve(dest: &Path, protection: Protection) -> Result<TempFile> {
         let parent = dest.parent().ok_or_else(|| {
             anyhow::anyhow!(
                 "Cannot determine parent directory for output path: {}",
@@ -529,7 +655,7 @@ impl PendingFile {
             parent
         };
 
-        let mut temp = TempFile::create(dir, protection)
+        let temp = TempFile::create(dir, protection)
             .with_context(|| format!("Failed to create temp file in: {}", dir.display()))?;
         #[cfg(windows)]
         {
@@ -555,6 +681,10 @@ impl PendingFile {
                 })?;
             }
         }
+        Ok(temp)
+    }
+
+    fn filled(mut temp: TempFile, dest: &Path, content: &[u8]) -> Result<Self> {
         temp.write_and_close(content)
             .with_context(|| format!("Failed to write temp file: {}", temp.path.display()))?;
         Ok(Self {
@@ -568,6 +698,34 @@ impl PendingFile {
             .with_context(|| format!("Failed to rename temp file to: {}", self.dest.display()))?;
         self.temp.renamed = true;
         Ok(())
+    }
+}
+
+/// The still empty owner-only temp file of a secret. Creating it before the secret exists lets a
+/// destination that cannot be written fail before anything else is output.
+pub(crate) struct ReservedSecretFile {
+    temp: TempFile,
+    dest: PathBuf,
+}
+
+impl ReservedSecretFile {
+    pub(crate) fn create(dest: &Path) -> Result<Self> {
+        #[cfg(not(any(unix, windows)))]
+        eprintln!(
+            "Warning: file permissions cannot be restricted on this platform. Secret file '{}' may be readable by other users.",
+            dest.display()
+        );
+        let temp = PendingFile::reserve(dest, Protection::OwnerOnly)
+            .with_context(|| format!("Failed to write secret file: {}", dest.display()))?;
+        Ok(Self {
+            temp,
+            dest: dest.to_path_buf(),
+        })
+    }
+
+    pub(crate) fn write(self, content: &str) -> Result<PendingFile> {
+        PendingFile::filled(self.temp, &self.dest, content.as_bytes())
+            .with_context(|| format!("Failed to write secret file: {}", self.dest.display()))
     }
 }
 
@@ -850,6 +1008,63 @@ mod tests {
         let encoded = encode_output(&data, OutputFormat::Pem, "LARGE KEY");
         let decoded = decode(&encoded, Some(OutputFormat::Pem)).unwrap();
         assert_eq!(decoded, data);
+    }
+
+    #[test]
+    fn shared_secret_is_only_printed_to_a_terminal() {
+        use KemCommand::{Decaps, Encaps};
+
+        for command in [Encaps, Decaps] {
+            for (stderr, stdout) in [(false, false), (false, true), (true, false), (true, true)] {
+                assert_eq!(shared_secret_sink(command, true, stderr, stdout), Ok(()));
+            }
+            assert_eq!(shared_secret_sink(command, false, true, true), Ok(()));
+            for stdout in [false, true] {
+                assert_eq!(
+                    shared_secret_sink(command, false, false, stdout),
+                    Err(NotATerminal::Stderr)
+                );
+            }
+        }
+        assert_eq!(shared_secret_sink(Encaps, false, true, false), Ok(()));
+        assert_eq!(
+            shared_secret_sink(Decaps, false, true, false),
+            Err(NotATerminal::Stdout)
+        );
+    }
+
+    #[test]
+    fn same_file_is_recognized_through_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("existing"), "").unwrap();
+        let through_sub = |name: &str| root.join("sub").join("..").join(name);
+        let same = |first: PathBuf, second: PathBuf| is_same_file(&first, &second).unwrap();
+
+        assert!(same(root.join("existing"), through_sub("existing")));
+        assert!(same(root.join("new"), through_sub("new")));
+        assert!(same(
+            root.join("missing").join("new"),
+            root.join("missing").join("new")
+        ));
+        assert!(!same(root.join("new"), root.join("existing")));
+        assert!(!same(root.join("new"), root.join("other")));
+        assert!(!same(root.join("new"), root.join("sub").join("new")));
+        assert_eq!(
+            same(root.join("new"), root.join("NEW")),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        assert!(is_same_file(&root.join(".."), &root.join("new")).is_err());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("sub"), root.join("link")).unwrap();
+            assert!(same(
+                root.join("sub").join("new"),
+                root.join("link").join("new")
+            ));
+        }
     }
 
     fn entry_count(dir: &Path) -> usize {

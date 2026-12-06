@@ -70,18 +70,18 @@ kylix encaps --pub kem.pub -o ciphertext.ct --secret-file sender.secret
 # Decapsulate (recovers shared secret to owner-only file)
 kylix decaps --key kem.sec -i ciphertext.ct --secret-file receiver.secret
 
-# Without --secret-file, the shared secret is printed to stderr as "Shared secret: <hex>", never stdout
+# Without --secret-file, these commands only work interactively (stderr a terminal, and for decaps also stdout) and otherwise refuse with exit code 1
 kylix encaps --pub kem.pub -o ciphertext.ct
 kylix decaps --key kem.sec -i ciphertext.ct
 
-# Without -o, encaps writes only the ciphertext to stdout (and the secret to --secret-file or stderr)
+# Without -o, encaps writes only the ciphertext to stdout (and the secret to --secret-file)
 kylix encaps --pub kem.pub --secret-file sender.secret
 ```
 
 ### Secret handling
 
-- **Shared secrets never go to stdout**: `encaps` and `decaps` write the shared secret to `--secret-file <path>` if given, or otherwise to stderr as `Shared secret: <value>` (for `-f pem`, a `Shared secret:` line followed by the PEM block). Commands such as `kylix decaps ... > file` or `$(kylix decaps ...)` capture nothing for the shared secret; scripts must use `--secret-file`. If stderr is closed, the shared secret is not emitted and the exit code is still 0, so `--secret-file` is the only reliable sink.
-- **Owner-only atomic secret files**: `.sec` files from `keygen` and `--secret-file` outputs are created via a temporary file accessible only to the current user (mode `0600` on Unix; an explicit protected ACL granting access to the current user only on Windows) and renamed over the destination, with temporary files removed on failure. On Windows file systems without ACL support (FAT/exFAT, some network shares), `kylix` prints a warning and continues.
+- **Shared secrets never go to stdout**: `encaps` and `decaps` write the shared secret to `--secret-file <path>` if given, or otherwise print it to stderr as `Shared secret: <value>` (for `-f pem`, a `Shared secret:` line followed by the PEM block) only when stderr is a terminal (`decaps` additionally requires stdout to be a terminal). Otherwise the command refuses before reading any input or doing any work (exit code 1, nothing on stdout, no secret printed, any existing `-o` file left untouched). Scripts and CI must use `--secret-file`. `--secret-file` must not refer to the same file as `--pub` or `--output` (`encaps`), or `--key` or `--input` (`decaps`); `encaps` repeats the `--output` check before committing `--secret-file` to catch aliases of a newly created output path, and the check remains best effort because it compares paths rather than open file identities, so shell redirections of stdout or stdin to `--secret-file` are not detected.
+- **Owner-only atomic secret files**: `.sec` files from `keygen` and `--secret-file` outputs are created via a temporary file accessible only to the current user (mode `0600` on Unix, depending on the file system honouring permissions; an explicit protected ACL granting access to the current user only on Windows) and renamed over the destination, with temporary files removed on failure (though they can remain if the process is killed). On Windows file systems without ACL support (FAT/exFAT, some network shares), `kylix` prints a warning and continues.
 - **Key-pair replacement**: `keygen` writes both files to temporary files first, then renames `.sec` and then `.pub`, so a failure before the first rename leaves an existing pair untouched. Overwriting an existing `.pub` preserves its Unix permission bits, and output paths that are directories are rejected up front. The two renames are not atomic as a pair: if renaming `.pub` fails after `.sec` succeeds, a new `.sec` sits next to the old `.pub`.
 
 ### Sign/Verify (ML-DSA, SLH-DSA)
@@ -170,8 +170,8 @@ Use `--key-format` to read key files in a different format from other artifacts.
 kylix keygen -a ml-kem-768 -o kem64 -f base64
 kylix encaps --pub kem64.pub -o ct.b64 -f base64 --secret-file sender64.secret
 
-# No --format: auto-detect all inputs, hex output (shared secret printed to stderr)
-kylix decaps --key kem64.sec -i ct.b64
+# No --format: auto-detect all inputs, hex output (shared secret written to --secret-file)
+kylix decaps --key kem64.sec -i ct.b64 --secret-file receiver64.secret
 
 # PEM keys with hex ciphertext (cross-format; shared secret written to --secret-file)
 kylix keygen -a ml-kem-768 -o kempem -f pem

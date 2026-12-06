@@ -52,8 +52,10 @@ pub(crate) enum Commands {
         output: Option<PathBuf>,
 
         /// Write the shared secret to this file (readable by the current user only).
-        /// When omitted, it is written to stderr, never to stdout: as "Shared secret: <value>", or
-        /// with -f pem as a "Shared secret:" line followed by the PEM block.
+        /// When omitted, it is printed to stderr only if stderr is a terminal, as
+        /// "Shared secret: <value>" (with -f pem, a "Shared secret:" line followed by the PEM
+        /// block); otherwise the command fails before producing any output.
+        /// The shared secret is never written to stdout.
         #[arg(long = "secret-file")]
         secret_file: Option<PathBuf>,
 
@@ -80,8 +82,10 @@ pub(crate) enum Commands {
         input: Option<PathBuf>,
 
         /// Write the shared secret to this file (readable by the current user only).
-        /// When omitted, it is written to stderr, never to stdout: as "Shared secret: <value>", or
-        /// with -f pem as a "Shared secret:" line followed by the PEM block.
+        /// When omitted, it is printed to stderr only if both stderr and stdout are terminals, as
+        /// "Shared secret: <value>" (with -f pem, a "Shared secret:" line followed by the PEM
+        /// block); otherwise the command fails before producing any output.
+        /// The shared secret is never written to stdout.
         #[arg(long = "secret-file")]
         secret_file: Option<PathBuf>,
 

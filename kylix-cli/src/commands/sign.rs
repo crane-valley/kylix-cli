@@ -28,7 +28,7 @@ pub(crate) fn cmd_sign(
     let key = decode_input(
         &sk_data,
         "signing key",
-        InputFormat::key(key_format, format),
+        InputFormat::secret_key(key_format, format),
         &SIGNING_KEY_LABELS,
     )?;
     let key_label = key.pem_label;

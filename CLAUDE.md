@@ -49,7 +49,7 @@ keygen, encaps, decaps, sign, verify, info, completions, bench (feature-gated)
 
 ### Output Security
 
-- Secret outputs never go to stdout: shared secrets go to `--secret-file` or stderr, secret keys to files (docs/adr/0001)
+- Secret outputs never go to stdout: shared secrets go to `--secret-file`, or to stderr only when it is a terminal (for decaps, stdout too); otherwise encaps/decaps refuse before doing any work. Secret keys go to files (docs/adr/0001)
 - Secret files are written through `PendingFile` (io.rs): owner-only temp file (0o600 on Unix, protected owner-only DACL on Windows via io/windows_secret.rs), then rename
 - All sensitive buffers wrapped in `Zeroizing<T>` for automatic drop-based cleanup
 - PEM text is built in one exact-size zeroizing allocation (no intermediate strings)

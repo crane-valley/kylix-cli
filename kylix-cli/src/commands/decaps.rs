@@ -1,13 +1,14 @@
 use anyhow::{Context, Result};
 use kylix_pqc::ml_kem::{self, Kem};
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 use crate::cli::{Algorithm, OutputFormat};
 use crate::io::{
-    decode_input, encode_output, write_secret_file, write_secret_to_stderr, InputFormat,
+    decode_input, encode_output, ensure_distinct_from_secret_file, shared_secret_sink,
+    write_secret_file, write_secret_to_stderr, InputFormat, KemCommand,
 };
 
 const SECRET_KEY_LABELS: [&str; 1] = [Algorithm::MlKem768.info().sec_label];
@@ -21,12 +22,25 @@ pub(crate) fn cmd_decaps(
     format: Option<OutputFormat>,
     verbose: bool,
 ) -> Result<()> {
+    shared_secret_sink(
+        KemCommand::Decaps,
+        secret_file.is_some(),
+        io::stderr().is_terminal(),
+        io::stdout().is_terminal(),
+    )?;
+    if let Some(sf_path) = secret_file {
+        ensure_distinct_from_secret_file(sf_path, "--key", key)?;
+        if let Some(ct_path) = input {
+            ensure_distinct_from_secret_file(sf_path, "--input", ct_path)?;
+        }
+    }
+
     let sk_data =
         Zeroizing::new(fs::read_to_string(key).context("Failed to read secret key file")?);
     let key = decode_input(
         &sk_data,
         "secret key",
-        InputFormat::key(key_format, format),
+        InputFormat::secret_key(key_format, format),
         &SECRET_KEY_LABELS,
     )?;
     let hex_hint = key.hex_hint;

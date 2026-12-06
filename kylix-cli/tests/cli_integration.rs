@@ -18,14 +18,6 @@ fn kylix() -> Command {
     Command::cargo_bin("kylix").unwrap()
 }
 
-fn shared_secret_from_stderr(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr)
-        .lines()
-        .find_map(|line| line.strip_prefix("Shared secret: "))
-        .expect("stderr should carry the labelled shared secret")
-        .to_string()
-}
-
 mod info_command {
     use super::*;
 
@@ -194,26 +186,30 @@ mod encaps_decaps_roundtrip {
             .success();
 
         // Encapsulate
-        let encaps_output = kylix()
+        kylix()
             .args(["encaps", "--pub"])
             .arg(tmp.path().join("key.pub").to_str().unwrap())
             .arg("-o")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
 
-        let ss_encaps = shared_secret_from_stderr(&encaps_output.get_output().stderr);
+        let ss_encaps = fs::read_to_string(tmp.path().join("ss_encaps")).unwrap();
 
         // Decapsulate
-        let decaps_output = kylix()
+        kylix()
             .args(["decaps", "--key"])
             .arg(tmp.path().join("key.sec").to_str().unwrap())
             .arg("-i")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_decaps"))
             .assert()
             .success();
 
-        let ss_decaps = shared_secret_from_stderr(&decaps_output.get_output().stderr);
+        let ss_decaps = fs::read_to_string(tmp.path().join("ss_decaps")).unwrap();
 
         // Both shared secrets should match
         assert_eq!(
@@ -235,25 +231,29 @@ mod encaps_decaps_roundtrip {
             .assert()
             .success();
 
-        let encaps_output = kylix()
+        kylix()
             .args(["encaps", "--pub"])
             .arg(tmp.path().join("key.pub").to_str().unwrap())
             .arg("-o")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
 
-        let ss_encaps = shared_secret_from_stderr(&encaps_output.get_output().stderr);
+        let ss_encaps = fs::read_to_string(tmp.path().join("ss_encaps")).unwrap();
 
-        let decaps_output = kylix()
+        kylix()
             .args(["decaps", "--key"])
             .arg(tmp.path().join("key.sec").to_str().unwrap())
             .arg("-i")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_decaps"))
             .assert()
             .success();
 
-        let ss_decaps = shared_secret_from_stderr(&decaps_output.get_output().stderr);
+        let ss_decaps = fs::read_to_string(tmp.path().join("ss_decaps")).unwrap();
         assert_eq!(
             ss_encaps.trim(),
             ss_decaps.trim(),
@@ -275,26 +275,30 @@ mod encaps_decaps_roundtrip {
             .success();
 
         // Encapsulate
-        let encaps_output = kylix()
+        kylix()
             .args(["encaps", "--pub"])
             .arg(tmp.path().join("key.pub").to_str().unwrap())
             .arg("-o")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
 
-        let ss_encaps = shared_secret_from_stderr(&encaps_output.get_output().stderr);
+        let ss_encaps = fs::read_to_string(tmp.path().join("ss_encaps")).unwrap();
 
         // Decapsulate
-        let decaps_output = kylix()
+        kylix()
             .args(["decaps", "--key"])
             .arg(tmp.path().join("key.sec").to_str().unwrap())
             .arg("-i")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_decaps"))
             .assert()
             .success();
 
-        let ss_decaps = shared_secret_from_stderr(&decaps_output.get_output().stderr);
+        let ss_decaps = fs::read_to_string(tmp.path().join("ss_decaps")).unwrap();
         assert_eq!(
             ss_encaps.trim(),
             ss_decaps.trim(),
@@ -564,10 +568,15 @@ mod error_handling {
 
     #[test]
     fn test_nonexistent_key_file() {
+        let tmp = TempDir::new().unwrap();
+
         kylix()
             .args(["encaps", "--pub", "/nonexistent/path/key.pub"])
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss"))
             .assert()
-            .failure();
+            .failure()
+            .stderr(predicate::str::contains("Failed to read public key file"));
     }
 
     #[test]
@@ -655,6 +664,8 @@ mod format_auto_detection {
             .arg(tmp.path().join("key.pub").to_str().unwrap())
             .arg("-o")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
     }
@@ -680,6 +691,8 @@ mod format_auto_detection {
             .arg(tmp.path().join("key.pub").to_str().unwrap())
             .arg("-o")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
     }
@@ -705,6 +718,8 @@ mod format_auto_detection {
             .arg(tmp.path().join("key.pub").to_str().unwrap())
             .arg("-o")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
     }
@@ -782,6 +797,8 @@ mod format_auto_detection {
             .arg(tmp.path().join("key.pub"))
             .arg("-o")
             .arg(&ct_path)
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
 
@@ -793,6 +810,8 @@ mod format_auto_detection {
             .arg(&ct_path)
             .arg("-f")
             .arg("hex")
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_decaps"))
             .assert()
             .failure()
             .stderr(predicate::str::contains("--format"));
@@ -848,6 +867,14 @@ mod format_auto_detection {
             ss_dec.trim(),
             "Shared secrets should match with explicit PEM format"
         );
+        assert!(ss_dec.starts_with(
+            "-----BEGIN SHARED SECRET-----
+"
+        ));
+        assert!(ss_dec.ends_with(
+            "
+-----END SHARED SECRET-----"
+        ));
     }
 
     #[test]
@@ -962,6 +989,8 @@ mod secret_file {
             .arg(tmp.path().join("key.pub").to_str().unwrap())
             .arg("-o")
             .arg(ct_path.to_str().unwrap())
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
 
@@ -1212,6 +1241,8 @@ mod key_format {
             .arg(&ct_path)
             .arg("--key-format")
             .arg("pem")
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss_encaps"))
             .assert()
             .success();
 
@@ -1443,6 +1474,7 @@ mod decapsulation_key_check {
         let key_path = tmp.path().join("key");
         let sec_path = tmp.path().join("key.sec");
         let ct_path = tmp.path().join("ciphertext");
+        let ss_path = tmp.path().join("ss");
 
         kylix()
             .args(["keygen", "-a", "ml-kem-768", "-f", "hex", "-o"])
@@ -1455,6 +1487,8 @@ mod decapsulation_key_check {
             .arg(tmp.path().join("key.pub"))
             .arg("-o")
             .arg(&ct_path)
+            .arg("--secret-file")
+            .arg(&ss_path)
             .assert()
             .success();
 
@@ -1463,6 +1497,8 @@ mod decapsulation_key_check {
             .arg(&sec_path)
             .arg("-i")
             .arg(&ct_path)
+            .arg("--secret-file")
+            .arg(&ss_path)
             .assert()
             .success();
 
@@ -1477,6 +1513,8 @@ mod decapsulation_key_check {
             .arg(&sec_path)
             .arg("-i")
             .arg(&ct_path)
+            .arg("--secret-file")
+            .arg(&ss_path)
             .assert()
             .failure()
             .stderr(predicate::str::contains("Decapsulation failed"));
@@ -1689,8 +1727,11 @@ mod windows_secret_file_acl {
             .arg(dir.join("key.pub").to_str().unwrap())
             .arg("-o")
             .arg(dir.join("ct").to_str().unwrap())
+            .arg("--secret-file")
+            .arg(dir.join("ss").to_str().unwrap())
             .assert()
             .success();
+        fs::remove_file(dir.join("ss")).unwrap();
     }
 
     fn decaps_to_secret_file(dir: &Path) {
@@ -1762,72 +1803,99 @@ mod shared_secret_output {
             .success();
     }
 
-    #[test]
-    fn test_decaps_writes_shared_secret_to_stderr_only() {
-        let tmp = TempDir::new().unwrap();
-        keygen(tmp.path());
-        let ct_path = tmp.path().join("ct");
-        let ss_path = tmp.path().join("ss");
-        kylix()
-            .args(["encaps", "--pub"])
-            .arg(tmp.path().join("key.pub"))
-            .arg("-o")
-            .arg(&ct_path)
-            .arg("--secret-file")
-            .arg(&ss_path)
-            .assert()
-            .success();
-        let peer_secret = fs::read_to_string(&ss_path).unwrap();
-        assert_eq!(peer_secret.len(), 64);
-
-        let decaps = kylix()
-            .args(["decaps", "--key"])
-            .arg(tmp.path().join("key.sec"))
-            .arg("-i")
-            .arg(&ct_path)
-            .assert()
-            .success()
-            .stdout(predicate::str::is_empty());
-
-        assert_eq!(
-            shared_secret_from_stderr(&decaps.get_output().stderr),
-            peer_secret
-        );
+    fn refused() -> impl Predicate<str> {
+        predicate::str::contains("stderr is not a terminal")
+            .and(predicate::str::contains("Pass --secret-file <path>"))
+            .and(predicate::str::contains("Shared secret:").not())
     }
 
     #[test]
-    fn test_encaps_writes_shared_secret_to_stderr_only() {
+    fn test_decaps_without_secret_file_is_refused_when_stderr_is_captured() {
         let tmp = TempDir::new().unwrap();
         keygen(tmp.path());
         let ct_path = tmp.path().join("ct");
         let ss_path = tmp.path().join("ss");
-
-        let encaps = kylix()
+        kylix()
             .args(["encaps", "--pub"])
             .arg(tmp.path().join("key.pub"))
             .arg("-o")
-            .arg(&ct_path)
-            .assert()
-            .success()
-            .stdout(predicate::str::is_empty());
-        let secret = shared_secret_from_stderr(&encaps.get_output().stderr);
-        kylix()
-            .args(["decaps", "--key"])
-            .arg(tmp.path().join("key.sec"))
-            .arg("-i")
             .arg(&ct_path)
             .arg("--secret-file")
             .arg(&ss_path)
             .assert()
             .success();
-        assert_eq!(fs::read_to_string(&ss_path).unwrap(), secret);
+        let secret = fs::read_to_string(&ss_path).unwrap();
+        assert_eq!(secret.len(), 64);
+
+        kylix()
+            .args(["decaps", "--key"])
+            .arg(tmp.path().join("key.sec"))
+            .arg("-i")
+            .arg(&ct_path)
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty())
+            .stderr(refused().and(predicate::str::contains(secret).not()));
+    }
+
+    #[test]
+    fn test_encaps_without_secret_file_is_refused_before_any_output() {
+        let tmp = TempDir::new().unwrap();
+        keygen(tmp.path());
+        let ct_path = tmp.path().join("ct");
+        fs::write(&ct_path, "existing").unwrap();
+
+        kylix()
+            .args(["encaps", "--pub"])
+            .arg(tmp.path().join("key.pub"))
+            .arg("-o")
+            .arg(&ct_path)
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty())
+            .stderr(refused());
+        assert_eq!(fs::read_to_string(&ct_path).unwrap(), "existing");
+
+        kylix()
+            .args(["encaps", "--pub"])
+            .arg(tmp.path().join("key.pub"))
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty())
+            .stderr(refused());
+        assert_eq!(file_names(tmp.path()), ["ct", "key.pub", "key.sec"]);
+    }
+
+    #[test]
+    fn test_refusal_comes_before_reading_any_input() {
+        let tmp = TempDir::new().unwrap();
+
+        for (command, key_flag) in [("encaps", "--pub"), ("decaps", "--key")] {
+            kylix()
+                .args([command, key_flag])
+                .arg(tmp.path().join("missing"))
+                .assert()
+                .failure()
+                .stderr(refused().and(predicate::str::contains("Failed to read").not()));
+        }
+    }
+
+    #[test]
+    fn test_encaps_stdout_carries_only_the_ciphertext() {
+        let tmp = TempDir::new().unwrap();
+        keygen(tmp.path());
+        let ss_encaps_path = tmp.path().join("ss_encaps");
+        let ss_decaps_path = tmp.path().join("ss_decaps");
 
         let encaps = kylix()
             .args(["encaps", "--pub"])
             .arg(tmp.path().join("key.pub"))
+            .arg("--secret-file")
+            .arg(&ss_encaps_path)
             .assert()
-            .success();
-        let secret = shared_secret_from_stderr(&encaps.get_output().stderr);
+            .success()
+            .stderr(predicate::str::is_empty());
+        let secret = fs::read_to_string(&ss_encaps_path).unwrap();
         let ciphertext = String::from_utf8(encaps.get_output().stdout.clone()).unwrap();
         assert_eq!(
             ciphertext.trim_end().len(),
@@ -1835,46 +1903,272 @@ mod shared_secret_output {
             "stdout must carry the hex ciphertext and nothing else"
         );
         assert!(!ciphertext.contains(&secret));
+
         kylix()
             .args(["decaps", "--key"])
             .arg(tmp.path().join("key.sec"))
             .arg("--secret-file")
-            .arg(&ss_path)
+            .arg(&ss_decaps_path)
             .write_stdin(ciphertext)
             .assert()
-            .success();
-        assert_eq!(fs::read_to_string(&ss_path).unwrap(), secret);
+            .success()
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::is_empty());
+        assert_eq!(fs::read_to_string(&ss_decaps_path).unwrap(), secret);
     }
 
     #[test]
-    fn test_pem_shared_secret_on_stderr_is_an_intact_block() {
+    fn test_encaps_emits_no_ciphertext_when_the_secret_file_cannot_be_created() {
+        let tmp = TempDir::new().unwrap();
+        keygen(tmp.path());
+        let ct_path = tmp.path().join("ct");
+        let existing_dir = tmp.path().join("dir");
+        fs::create_dir(&existing_dir).unwrap();
+
+        for ss_path in [tmp.path().join("missing-dir").join("ss"), existing_dir] {
+            kylix()
+                .args(["encaps", "--pub"])
+                .arg(tmp.path().join("key.pub"))
+                .arg("-o")
+                .arg(&ct_path)
+                .arg("--secret-file")
+                .arg(&ss_path)
+                .assert()
+                .failure();
+            assert!(!ct_path.exists());
+
+            kylix()
+                .args(["encaps", "--pub"])
+                .arg(tmp.path().join("key.pub"))
+                .arg("--secret-file")
+                .arg(&ss_path)
+                .assert()
+                .failure()
+                .stdout(predicate::str::is_empty());
+        }
+        assert_eq!(file_names(tmp.path()), ["dir", "key.pub", "key.sec"]);
+    }
+
+    #[test]
+    fn test_encaps_keeps_the_old_secret_file_when_the_ciphertext_cannot_be_written() {
         let tmp = TempDir::new().unwrap();
         keygen(tmp.path());
         let ct_path = tmp.path().join("ct");
         let ss_path = tmp.path().join("ss");
+        fs::create_dir(&ct_path).unwrap();
+        fs::write(&ss_path, "old").unwrap();
+
         kylix()
-            .args(["encaps", "-f", "pem", "--key-format", "hex", "--pub"])
+            .args(["encaps", "--pub"])
             .arg(tmp.path().join("key.pub"))
             .arg("-o")
             .arg(&ct_path)
             .arg("--secret-file")
             .arg(&ss_path)
             .assert()
+            .failure()
+            .stderr(predicate::str::contains("Failed to write ciphertext"));
+
+        assert_eq!(fs::read_to_string(&ss_path).unwrap(), "old");
+        assert_eq!(
+            file_names(tmp.path()),
+            ["ct", "key.pub", "key.sec", "ss"],
+            "the uncommitted temp file must be removed"
+        );
+    }
+}
+
+mod secret_file_path_guard {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn keygen(dir: &Path) {
+        kylix()
+            .args(["keygen", "-a", "ml-kem-768", "-o"])
+            .arg(dir.join("key"))
+            .assert()
             .success();
-        let peer_secret = fs::read_to_string(&ss_path).unwrap();
-        assert!(peer_secret.starts_with("-----BEGIN SHARED SECRET-----\n"));
+    }
+
+    fn same_file(flag: &str) -> impl Predicate<str> {
+        predicate::str::contains(format!("--secret-file and {flag} refer to the same file"))
+    }
+
+    fn aliases(dir: &Path, name: &str) -> Vec<PathBuf> {
+        let mut aliases = vec![dir.join(name), dir.join(".").join(name)];
+        if cfg!(any(windows, target_os = "macos")) {
+            aliases.push(dir.join(name.to_uppercase()));
+        }
+        aliases
+    }
+
+    #[test]
+    fn test_decaps_secret_file_must_not_be_the_key_or_the_ciphertext() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        keygen(dir);
+        kylix()
+            .args(["encaps", "--pub"])
+            .arg(dir.join("key.pub"))
+            .arg("-o")
+            .arg(dir.join("ct"))
+            .arg("--secret-file")
+            .arg(dir.join("ss"))
+            .assert()
+            .success();
+        let key = fs::read(dir.join("key.sec")).unwrap();
+        let ciphertext = fs::read(dir.join("ct")).unwrap();
+
+        for (name, flag) in [("key.sec", "--key"), ("ct", "--input")] {
+            for alias in aliases(dir, name) {
+                kylix()
+                    .args(["decaps", "--key"])
+                    .arg(dir.join("key.sec"))
+                    .arg("-i")
+                    .arg(dir.join("ct"))
+                    .arg("--secret-file")
+                    .arg(&alias)
+                    .assert()
+                    .failure()
+                    .stderr(same_file(flag));
+            }
+        }
+
+        assert!(fs::read(dir.join("key.sec")).unwrap() == key);
+        assert!(fs::read(dir.join("ct")).unwrap() == ciphertext);
+        assert_eq!(file_names(dir), ["ct", "key.pub", "key.sec", "ss"]);
+    }
+
+    #[test]
+    fn test_encaps_secret_file_must_not_be_the_public_key_or_the_ciphertext() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        keygen(dir);
+        let public_key = fs::read(dir.join("key.pub")).unwrap();
+
+        for (name, flag) in [("key.pub", "--pub"), ("ct", "--output")] {
+            for alias in aliases(dir, name) {
+                kylix()
+                    .args(["encaps", "--pub"])
+                    .arg(dir.join("key.pub"))
+                    .arg("-o")
+                    .arg(dir.join("ct"))
+                    .arg("--secret-file")
+                    .arg(&alias)
+                    .assert()
+                    .failure()
+                    .stderr(same_file(flag));
+            }
+        }
+
+        assert!(fs::read(dir.join("key.pub")).unwrap() == public_key);
+        assert_eq!(file_names(dir), ["key.pub", "key.sec"]);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn test_encaps_rechecks_the_secret_file_once_the_ciphertext_exists() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        keygen(dir);
+
+        // Neither alias of the ciphertext file resolves to it before that file exists.
+        #[cfg(windows)]
+        let (secret_file, ciphertext_file, expected_files) = (
+            dir.join("ct."),
+            dir.join("ct"),
+            ["ct", "key.pub", "key.sec"],
+        );
+        #[cfg(unix)]
+        let (secret_file, ciphertext_file, expected_files) = {
+            std::os::unix::fs::symlink(dir.join("ss"), dir.join("ct")).unwrap();
+            (
+                dir.join("ss"),
+                dir.join("ss"),
+                ["ct", "key.pub", "key.sec", "ss"],
+            )
+        };
 
         kylix()
-            .args(["decaps", "-f", "pem", "--key-format", "hex", "--key"])
-            .arg(tmp.path().join("key.sec"))
-            .arg("-i")
-            .arg(&ct_path)
+            .args(["encaps", "--pub"])
+            .arg(dir.join("key.pub"))
+            .arg("-o")
+            .arg(dir.join("ct"))
+            .arg("--secret-file")
+            .arg(&secret_file)
             .assert()
-            .success()
-            .stdout(predicate::str::is_empty())
-            .stderr(predicate::str::contains(format!(
-                "Shared secret:\n{peer_secret}\n"
-            )));
+            .failure()
+            .stderr(same_file("--output"));
+
+        assert_eq!(
+            fs::read_to_string(&ciphertext_file).unwrap().len(),
+            2 * 1088,
+            "the ciphertext must not be replaced by the shared secret"
+        );
+        assert_eq!(file_names(dir), expected_files);
+    }
+}
+
+mod secret_key_decode_errors {
+    use super::*;
+    use std::path::Path;
+
+    const BAD_CHARACTER: char = '!';
+    const BAD_CHARACTER_OFFSET: usize = 100;
+
+    fn keygen_corrupted(dir: &Path, algo: &str, format: &str) {
+        kylix()
+            .args(["keygen", "-a", algo, "-f", format, "-o"])
+            .arg(dir.join("key"))
+            .assert()
+            .success();
+        let key_path = dir.join("key.sec");
+        let mut key = fs::read_to_string(&key_path).unwrap();
+        key.replace_range(
+            BAD_CHARACTER_OFFSET..=BAD_CHARACTER_OFFSET,
+            &BAD_CHARACTER.to_string(),
+        );
+        fs::write(&key_path, key).unwrap();
+    }
+
+    fn quotes_the_key() -> impl Predicate<str> {
+        predicate::str::contains(BAD_CHARACTER)
+            .or(predicate::str::contains(format!(
+                "{}",
+                BAD_CHARACTER as u32
+            )))
+            .or(predicate::str::contains("symbol"))
+            .or(predicate::str::contains("offset"))
+            .or(predicate::str::contains("position"))
+    }
+
+    #[test]
+    fn test_secret_key_decode_errors_do_not_quote_the_key() {
+        let commands: [(&str, &str, &[&str]); 2] = [
+            ("ml-kem-768", "decaps", &["--secret-file", "ss"]),
+            ("ml-dsa-44", "sign", &["-o", "sig"]),
+        ];
+
+        for (algo, command, outputs) in commands {
+            for format in ["hex", "base64", "pem"] {
+                let tmp = TempDir::new().unwrap();
+                keygen_corrupted(tmp.path(), algo, format);
+
+                let flag_sets: [&[&str]; 3] =
+                    [&["--format", format], &["--key-format", format], &[]];
+                for flags in flag_sets {
+                    kylix()
+                        .current_dir(tmp.path())
+                        .arg(command)
+                        .args(flags)
+                        .args(["--key", "key.sec", "-i", "input"])
+                        .args(outputs)
+                        .assert()
+                        .failure()
+                        .stderr(predicate::str::contains("decode").and(quotes_the_key().not()));
+                }
+            }
+        }
     }
 }
 
@@ -1936,13 +2230,19 @@ mod pem_label_check {
             .arg("--key")
             .arg(dir.join(key))
             .arg("-i")
-            .arg(dir.join(ciphertext));
+            .arg(dir.join(ciphertext))
+            .arg("--secret-file")
+            .arg(dir.join("ss.out"));
         cmd
     }
 
     fn encaps(dir: &Path, key: &str) -> Command {
         let mut cmd = kylix();
-        cmd.arg("encaps").arg("--pub").arg(dir.join(key));
+        cmd.arg("encaps")
+            .arg("--pub")
+            .arg(dir.join(key))
+            .arg("--secret-file")
+            .arg(dir.join("ss.out"));
         cmd
     }
 
@@ -2195,6 +2495,8 @@ mod format_confusion {
         kylix()
             .args(["encaps", "--key-format", "base64", "--pub"])
             .arg(tmp.path().join("kem.pub"))
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss"))
             .assert()
             .failure()
             .stderr(hex_hint(
@@ -2212,6 +2514,8 @@ mod format_confusion {
         kylix()
             .args(["encaps", "--pub"])
             .arg(&key_path)
+            .arg("--secret-file")
+            .arg(tmp.path().join("ss"))
             .assert()
             .failure()
             .stderr(
