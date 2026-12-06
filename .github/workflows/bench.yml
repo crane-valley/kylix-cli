@@ -10,15 +10,20 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Jobs that build or run PR and dependency code hold a read-only token and hand
+# their text output to a separate job; only those consumer jobs may write to
+# the pull request.
 jobs:
   bench-check:
     name: Benchmark Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo bench --no-run
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo bench --no-run --locked
 
   bench-compare:
     name: Compare (${{ matrix.platform }})
@@ -33,29 +38,66 @@ jobs:
             platform: arm64-macos
           - os: ubuntu-24.04-arm
             platform: arm64-linux
-    permissions:
-      pull-requests: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run benchmarks
+        shell: bash
         run: |
-          cargo bench -p kylix-bench --bench ml_kem --bench ml_dsa --bench slh_dsa -- --output-format bencher | tee output.txt
+          # rust-cache restores target/criterion as directories without their files, and
+          # Criterion then prints a baseline load error into the middle of each bencher line.
+          rm -rf target/criterion
+          cargo bench --locked -p kylix-bench --bench ml_kem --bench ml_dsa --bench slh_dsa -- --output-format bencher | tee output.txt
 
-      - name: Restore Cargo.lock
-        run: git checkout Cargo.lock || true
+      - name: Upload benchmark output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-output-${{ matrix.platform }}
+          path: output.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  bench-report:
+    name: Report (${{ matrix.platform }})
+    needs: bench-compare
+    # A failed platform must not block the report for the others.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x86_64-linux, arm64-macos, arm64-linux]
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # The action only needs a git work tree to switch to gh-pages in, so the
+      # base commit is checked out and PR content never reaches this job's disk.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Download benchmark output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bench-output-${{ matrix.platform }}
+          path: ${{ runner.temp }}/bench
 
       - name: Compare benchmark result
         uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
         with:
           tool: 'cargo'
-          output-file-path: output.txt
+          output-file-path: ${{ runner.temp }}/bench/output.txt
           github-token: ${{ secrets.GITHUB_TOKEN }}
           benchmark-data-dir-path: 'dev/bench'
           name: 'Benchmark (${{ matrix.platform }})'
-          comment-on-alert: true
+          # The read-only token of a fork pull request cannot post the alert review.
+          comment-on-alert: ${{ github.event.pull_request.head.repo.fork == false }}
           comment-always: false
           alert-threshold: '200%'
           fail-on-alert: false
@@ -73,12 +115,12 @@ jobs:
             platform: x86_64-linux
           - os: macos-latest
             platform: arm64-macos
-    permissions:
-      pull-requests: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install build dependencies (Linux)
         if: runner.os == 'Linux'
@@ -91,9 +133,14 @@ jobs:
         run: brew install cmake ninja
 
       - name: Build liboqs
+        env:
+          # liboqs 0.16.0; fetched by commit because a tag or branch can move
+          LIBOQS_COMMIT: 5a1a854b0dc9f2141bdc771c555ee60c37950183
         run: |
-          git clone --depth 1 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
+          git init /tmp/liboqs
           cd /tmp/liboqs
+          git fetch --depth 1 https://github.com/open-quantum-safe/liboqs.git "$LIBOQS_COMMIT"
+          git checkout FETCH_HEAD
           mkdir build && cd build
           cmake -GNinja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DOQS_BUILD_ONLY_LIB=OFF ..
           ninja
@@ -107,22 +154,53 @@ jobs:
         env:
           LIBOQS_DIR: /tmp/liboqs/build
           CARGO_TERM_COLOR: never
+        shell: bash
         run: |
           # Build first to separate compile output from benchmark output
-          cargo build -p kylix-cli --features bench --release --quiet
+          cargo build --locked -p kylix-cli --features bench --release --quiet
           # Run benchmark and capture only program output
-          cargo run -p kylix-cli --features bench --release --quiet -- bench --compare --with liboqs -a ml-kem-768 -i 100 --report markdown | tee bench-result.md
+          cargo run --locked -p kylix-cli --features bench --release --quiet -- bench --compare --with liboqs -a ml-kem-768 -i 100 --report markdown | tee bench-result.md
           # Fail if liboqs was not detected (output should contain "liboqs" in the table)
           grep -q "liboqs" bench-result.md || { echo "Error: liboqs not detected in benchmark output"; exit 1; }
 
+      - name: Upload benchmark result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: external-bench-${{ matrix.platform }}
+          path: bench-result.md
+          if-no-files-found: error
+          retention-days: 7
+
+  external-tool-comment:
+    name: External Tools Comment
+    needs: external-tool-compare
+    # Fork pull requests only ever get a read-only token, so there is nothing to post with.
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.fork == false }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Download benchmark results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: external-bench-*
+          path: ${{ runner.temp }}/external-bench
+
       - name: Post benchmark results to PR
-        if: github.event.pull_request.head.repo.fork == false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          {
-            echo "## External Tool Benchmark (${{ matrix.platform }})"
-            echo ""
-            cat bench-result.md
-          } > comment.md
-          gh pr comment ${{ github.event.pull_request.number }} --body-file comment.md
+          for platform in x86_64-linux arm64-macos; do
+            result="$RUNNER_TEMP/external-bench/external-bench-$platform/bench-result.md"
+            if [ ! -s "$result" ]; then
+              echo "::warning::no external benchmark result for $platform"
+              continue
+            fi
+            {
+              echo "## External Tool Benchmark ($platform)"
+              echo ""
+              cat "$result"
+            } > "$RUNNER_TEMP/comment.md"
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+          done

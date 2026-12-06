@@ -19,3 +19,5 @@ install-path = "CARGO_HOME"
 install-updater = false
 # Allow CI file to differ from dist template (for Dependabot updates)
 allow-dirty = ["ci"]
+# Whether to enable GitHub Attestations
+github-attestations = true
