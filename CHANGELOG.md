@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **PEM label matching** (breaking): PEM input must carry the label the operation expects (kind: public key, secret key, ciphertext, or signature; and algorithm family). Mismatches fail with an error naming the expected and found labels (for example, a public key PEM can no longer be passed as a secret key, and PEM files with foreign labels are rejected). Hex and base64 inputs have no label and are still identified by length.
 - **Atomic `keygen` staging**: `keygen` writes both keys to temporary files first, then renames the secret key followed by the public key, so a failure before the first rename leaves an existing pair untouched. The two renames are not atomic as a pair: if the second rename fails, a new `.sec` sits next to the old `.pub`. Overwriting an existing public key keeps its Unix permission bits, and output paths that are directories are rejected up front.
 - **Signature `--algo` validation**: `sign` and `verify` `--algo` now accept only signature algorithms; KEM algorithm names are rejected during argument parsing with exit code 2.
+- **`kylix bench` `--with` validation**: `--with` accepts only `openssl` or `liboqs` (unknown names were silently ignored) and requires `--compare`.
+- **`kylix bench` warm-up runs**: Warm-up runs are `min(10, iterations)`.
+- **`kylix bench` external-tool warnings**: Missing or unparseable external results, and algorithms an external tool cannot benchmark, now print a warning instead of silently omitting rows.
+- **`kylix bench` liboqs detection**: liboqs detection requires `speed_kem` in the tool's `--help` output.
 
 ### Added
 
@@ -36,11 +40,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Single-allocation PEM secret encoding**: PEM text for secrets is built in a single zeroized allocation.
 - **Same-path `--secret-file` guard**: `--secret-file` must not refer to the same file as `--key` or `--input` (`decaps`), or `--pub` or `--output` (`encaps`), failing with `--secret-file and <flag> refer to the same file: <path>`. Detection is repeated in `encaps` after the ciphertext has been written to `--output` and before the secret file is committed (renamed into place), catching aliases of an `--output` path that did not exist yet (such as a Windows trailing dot or a symlink to the future secret path) and exiting 1 with `The ciphertext was written, but the shared secret was not saved` (cause: `--secret-file and --output refer to the same file: <path>`), leaving the ciphertext file in place and the secret file neither created nor changed. The check remains best effort because it compares paths rather than open file identities, so a shell redirection of stdout or stdin to the same file as `--secret-file` is not detected.
 - **Secret-key decode error redaction**: Secret-key decode errors (`decaps` and `sign`; hex, base64, and PEM base64 body) no longer quote the offending character or its position, reporting `The <what> is not valid hex/base64` instead.
+- **Release build provenance attestations**: Release artifacts built after this change carry GitHub build provenance attestations: the platform archives and their checksum files, the installer scripts (`kylix-cli-installer.sh`, `kylix-cli-installer.ps1`), `sha256.sum`, and the source tarball. Releases v0.5.3 and earlier have none.
+- **CI and release workflow hardening**: Apply least-privilege tokens (only the job that creates the GitHub release can write), pin all actions by commit SHA, checksum-verify cargo-dist tooling before it runs, restrict release triggers to `v*` version tags, isolate benchmark publishing from code that runs dependencies, run a `cargo audit` workflow on dependency changes and weekly, and build CI with `--locked`.
+- **Dependencies**: Update `rand` 0.9.2 -> 0.9.5 (RUSTSEC-2026-0097) and `crossbeam-epoch` 0.9.18 -> 0.9.20 (RUSTSEC-2026-0204, dev dependency).
 
 ### Fixed
 
 - **Hex-as-base64 key diagnostics**: A hex-encoded key passed with explicit `--format base64` or `--key-format base64` now fails with a message stating that the input looks like hex and which flag to change; key size errors also mention `--format` / `--key-format`.
 - **Safe `encaps` `--secret-file` staging and stdout error handling**: With `--secret-file`, `encaps` creates the owner-only temp file before the KEM runs, writes the secret into it before the ciphertext is emitted, and renames it into place only after the ciphertext has been written, so an unwritable `--secret-file` path fails before any ciphertext is produced and a failed ciphertext write leaves an existing secret file unchanged. A failed write of the ciphertext to stdout (for example, a closed pipe) is now reported as an error instead of a panic.
+- **`kylix bench` OpenSSL comparison**: `kylix bench --compare` previously timed a whole `openssl` process plus PEM file I/O per operation, which overstated OpenSSL times by several hundred times and printed misleading "Kylix Nx faster" ratios. OpenSSL is now measured with its own in-process benchmark (`openssl speed -seconds 1 -mr`) and covers ML-KEM, ML-DSA and SLH-DSA.
+- **Dev/test `opt-level` override**: The dev/test `opt-level` override now targets the crates that do the cryptographic work instead of the `kylix-pqc` facade (debug builds and tests are much faster).
+- **`kylix bench` iteration limit**: `kylix bench -i` with a very large value panicked; it is now limited to `1..=1000000`.
 
 ## [0.5.3] - 2026-02-11
 

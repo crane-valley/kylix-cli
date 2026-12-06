@@ -56,10 +56,15 @@ fn format_comparison_text(
 
     // Add fairness note only when OpenSSL is detected
     if has_openssl {
-        output.push_str("Note: OpenSSL benchmarks include process startup and file I/O overhead\n");
-        output.push_str("      (each operation spawns a new process). liboqs uses its native\n");
-        output.push_str("      speed_kem/speed_sig tools for fair in-process comparison.\n");
-        output.push_str("      Kylix benchmarks run in-process with no I/O overhead.\n\n");
+        output.push_str(
+            "Note: OpenSSL figures come from its own in-process benchmark (`openssl speed`).\n",
+        );
+        output.push_str(
+            "      liboqs uses its native speed_kem/speed_sig tools. Kylix runs in-process.\n",
+        );
+        output.push_str(
+            "      Each tool has its own timing loop and inputs; small gaps are noise.\n\n",
+        );
     }
 
     for (algo, results) in by_algo {
@@ -120,11 +125,13 @@ fn format_comparison_markdown(
     // Add fairness note only when OpenSSL is detected
     if has_openssl {
         output.push_str(
-            "> **Note:** OpenSSL benchmarks include process startup and file I/O overhead\n",
+            "> **Note:** OpenSSL figures come from its own in-process benchmark (`openssl speed`).\n",
         );
-        output.push_str("> (each operation spawns a new process). liboqs uses its native\n");
-        output.push_str("> `speed_kem`/`speed_sig` tools for fair in-process comparison.\n");
-        output.push_str("> Kylix benchmarks run in-process with no I/O overhead.\n\n");
+        output.push_str(
+            "> liboqs uses its native `speed_kem`/`speed_sig` tools. Kylix runs in-process.\n",
+        );
+        output
+            .push_str("> Each tool has its own timing loop and inputs; small gaps are noise.\n\n");
     }
 
     for (algo, results) in by_algo {
@@ -198,7 +205,7 @@ fn format_comparison_json(
         .iter()
         .map(|r| {
             let notes = if r.tool_name == "OpenSSL" {
-                "includes process startup and file I/O overhead"
+                "in-process benchmark via openssl speed"
             } else {
                 "in-process benchmark via native speed tool"
             };
@@ -214,7 +221,7 @@ fn format_comparison_json(
 
     let result = if has_openssl {
         json!({
-            "disclaimer": "OpenSSL benchmarks include process startup and file I/O overhead (each operation spawns a new process). liboqs uses its native speed_kem/speed_sig tools for fair in-process comparison. Kylix benchmarks run in-process with no I/O overhead.",
+            "disclaimer": "OpenSSL figures come from its own in-process benchmark (openssl speed -mr). liboqs uses its native speed_kem/speed_sig tools. Kylix runs in-process. Each tool has its own timing loop and inputs; small gaps are noise.",
             "results": kylix.into_iter().chain(external).collect::<Vec<_>>()
         })
     } else {
@@ -343,7 +350,7 @@ mod tests {
         assert!(with_value["disclaimer"]
             .as_str()
             .unwrap()
-            .contains("process startup and file I/O overhead"));
+            .contains("openssl speed"));
     }
 
     #[test]
@@ -381,8 +388,8 @@ mod tests {
         let without_openssl = format_comparison_table(&kylix, &liboqs, ReportFormat::Text);
         let with_openssl = format_comparison_table(&kylix, &openssl, ReportFormat::Text);
 
-        assert!(!without_openssl.contains("process startup and file I/O overhead"));
-        assert!(with_openssl.contains("process startup and file I/O overhead"));
+        assert!(!without_openssl.contains("openssl speed"));
+        assert!(with_openssl.contains("openssl speed"));
     }
 
     #[test]
@@ -410,7 +417,7 @@ mod tests {
         let without_openssl = format_comparison_table(&kylix, &liboqs, ReportFormat::Markdown);
         let with_openssl = format_comparison_table(&kylix, &openssl, ReportFormat::Markdown);
 
-        assert!(!without_openssl.contains("process startup and file I/O overhead"));
-        assert!(with_openssl.contains("process startup and file I/O overhead"));
+        assert!(!without_openssl.contains("openssl speed"));
+        assert!(with_openssl.contains("openssl speed"));
     }
 }

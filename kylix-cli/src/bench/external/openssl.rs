@@ -1,9 +1,9 @@
-use anyhow::{Context, Result};
-use std::fs;
+use anyhow::{bail, Context, Result};
 use std::process::Command;
-use std::time::{Duration, Instant};
 
-use super::{ExternalBenchResult, ExternalTool};
+use super::{warn_if_incomplete, ExternalBenchResult, ExternalTool};
+
+const SPEED_SECONDS: &str = "1";
 
 /// Detect OpenSSL 3.5+ with PQC support
 pub(super) fn detect_openssl() -> Option<ExternalTool> {
@@ -34,6 +34,8 @@ pub(super) fn detect_openssl() -> Option<ExternalTool> {
 
         paths
     };
+
+    let mut rejected = Vec::new();
 
     for path in candidates {
         if !path.exists() {
@@ -78,280 +80,203 @@ pub(super) fn detect_openssl() -> Option<ExternalTool> {
             supported
         };
 
-        if is_supported_version {
-            // Verify PQC algorithms are available
-            let list_output = match Command::new(&path)
-                .args(["list", "-kem-algorithms"])
-                .output()
-            {
-                Ok(o) => o,
-                Err(_) => continue,
-            };
-            let kem_list = String::from_utf8_lossy(&list_output.stdout);
-
-            if kem_list.contains("ML-KEM") {
-                return Some(ExternalTool {
-                    name: "OpenSSL".to_string(),
-                    path,
-                    version: version_str.trim().to_string(),
-                });
-            }
+        if !is_supported_version {
+            rejected.push(format!(
+                "{} reports '{}'; OpenSSL 3.5 or newer is required",
+                path.display(),
+                version_str.trim()
+            ));
+            continue;
         }
+
+        // Verify PQC algorithms are available
+        let list_output = match Command::new(&path)
+            .args(["list", "-kem-algorithms"])
+            .output()
+        {
+            Ok(o) => o,
+            Err(_) => continue,
+        };
+        let kem_list = String::from_utf8_lossy(&list_output.stdout);
+
+        if kem_list.contains("ML-KEM") {
+            return Some(ExternalTool {
+                name: "OpenSSL".to_string(),
+                path,
+                version: version_str.trim().to_string(),
+            });
+        }
+        rejected.push(format!("{} does not list ML-KEM", path.display()));
+    }
+
+    for reason in rejected {
+        eprintln!("Warning: OpenSSL skipped: {}", reason);
     }
 
     None
 }
 
-/// Run an OpenSSL command and check its exit status
-fn run_openssl_command(tool_path: &std::path::Path, args: &[&str]) -> Result<()> {
-    let output = Command::new(tool_path)
-        .args(args)
+pub(super) fn run_openssl_benchmark(
+    tool: &ExternalTool,
+    algo: &str,
+    is_kem: bool,
+) -> Result<Vec<ExternalBenchResult>> {
+    let output = Command::new(&tool.path)
+        .args(["speed", "-seconds", SPEED_SECONDS, "-mr", algo])
         .output()
-        .context("Failed to execute OpenSSL command")?;
+        .context("Failed to run openssl speed")?;
 
+    // In -mr mode the per-operation +DTP/+R records go to stderr; stdout only
+    // carries the +F summary line.
+    let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
-        return Err(anyhow::anyhow!(
-            "OpenSSL command failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        if stderr.contains("Unknown algorithm") {
+            bail!(
+                "{} is not supported by this OpenSSL ({}): `openssl speed` cannot benchmark it",
+                algo,
+                tool.version
+            );
+        }
+        bail!("openssl speed failed for {}: {}", algo, stderr.trim());
     }
-    Ok(())
-}
 
-fn time_openssl_operation<F>(iterations: u64, mut operation: F) -> Result<f64>
-where
-    F: FnMut() -> Result<()>,
-{
-    let start = Instant::now();
-    for _ in 0..iterations {
-        operation()?;
-    }
-    Ok(mean_microseconds(start.elapsed(), iterations))
-}
+    let results: Vec<ExternalBenchResult> = parse_speed_mr(&stderr, algo)
+        .into_iter()
+        .map(|(operation, mean_us)| ExternalBenchResult {
+            tool_name: tool.name.clone(),
+            algorithm: algo.to_string(),
+            operation: operation.to_string(),
+            mean_us,
+        })
+        .collect();
 
-fn mean_microseconds(elapsed: Duration, iterations: u64) -> f64 {
-    elapsed.as_nanos() as f64 / 1000.0 / iterations as f64
-}
-
-/// Run OpenSSL KEM benchmark (time individual operations)
-pub(super) fn run_openssl_kem_benchmark(
-    tool: &ExternalTool,
-    algo: &str,
-    iterations: u64,
-) -> Result<Vec<ExternalBenchResult>> {
-    let openssl_algo = match algo {
-        "ML-KEM-512" => "ML-KEM-512",
-        "ML-KEM-768" => "ML-KEM-768",
-        "ML-KEM-1024" => "ML-KEM-1024",
-        _ => return Ok(vec![]),
+    let expected: &[&str] = if is_kem {
+        &["keygen", "encaps", "decaps"]
+    } else {
+        &["keygen", "sign", "verify"]
     };
-
-    let mut results = Vec::new();
-
-    // Use secure temporary directory to avoid symlink attacks
-    let temp_dir = tempfile::tempdir().context("Failed to create temp directory")?;
-    let key_file = temp_dir.path().join("key.pem");
-    let pub_file = temp_dir.path().join("pub.pem");
-    let ct_file = temp_dir.path().join("ct.bin");
-    let ss_file = temp_dir.path().join("ss.bin");
-
-    let key_str = key_file.to_string_lossy();
-    let pub_str = pub_file.to_string_lossy();
-    let ct_str = ct_file.to_string_lossy();
-    let ss_str = ss_file.to_string_lossy();
-
-    // Benchmark keygen
-    let keygen_mean_us = time_openssl_operation(iterations, || {
-        run_openssl_command(
-            &tool.path,
-            &["genpkey", "-algorithm", openssl_algo, "-out", &key_str],
-        )
-    })?;
-    results.push(ExternalBenchResult {
-        tool_name: tool.name.clone(),
-        algorithm: algo.to_string(),
-        operation: "keygen".to_string(),
-        mean_us: keygen_mean_us,
-    });
-
-    // Generate a key for encaps/decaps benchmarks
-    run_openssl_command(
-        &tool.path,
-        &["genpkey", "-algorithm", openssl_algo, "-out", &key_str],
-    )?;
-
-    // Extract public key
-    run_openssl_command(
-        &tool.path,
-        &["pkey", "-in", &key_str, "-pubout", "-out", &pub_str],
-    )?;
-
-    // Benchmark encaps
-    let encaps_mean_us = time_openssl_operation(iterations, || {
-        run_openssl_command(
-            &tool.path,
-            &[
-                "pkeyutl", "-encap", "-inkey", &pub_str, "-pubin", "-out", &ct_str, "-secret",
-                &ss_str,
-            ],
-        )
-    })?;
-    results.push(ExternalBenchResult {
-        tool_name: tool.name.clone(),
-        algorithm: algo.to_string(),
-        operation: "encaps".to_string(),
-        mean_us: encaps_mean_us,
-    });
-
-    // Benchmark decaps
-    let decaps_mean_us = time_openssl_operation(iterations, || {
-        run_openssl_command(
-            &tool.path,
-            &[
-                "pkeyutl", "-decap", "-inkey", &key_str, "-in", &ct_str, "-secret", &ss_str,
-            ],
-        )
-    })?;
-    results.push(ExternalBenchResult {
-        tool_name: tool.name.clone(),
-        algorithm: algo.to_string(),
-        operation: "decaps".to_string(),
-        mean_us: decaps_mean_us,
-    });
-
-    // temp_dir is automatically cleaned up when dropped
+    warn_if_incomplete("OpenSSL `speed -mr`", algo, expected, &results);
     Ok(results)
 }
 
-/// Run OpenSSL signature benchmark
-pub(super) fn run_openssl_sig_benchmark(
-    tool: &ExternalTool,
-    algo: &str,
-    iterations: u64,
-) -> Result<Vec<ExternalBenchResult>> {
-    let openssl_algo = match algo {
-        "ML-DSA-44" => "ML-DSA-44",
-        "ML-DSA-65" => "ML-DSA-65",
-        "ML-DSA-87" => "ML-DSA-87",
-        _ => return Ok(vec![]),
-    };
+fn speed_operation(label: &str) -> Option<&'static str> {
+    match label {
+        "keygen" => Some("keygen"),
+        "encaps" => Some("encaps"),
+        "decaps" => Some("decaps"),
+        "signs" | "sign" => Some("sign"),
+        "verify" => Some("verify"),
+        _ => None,
+    }
+}
 
+// The +R<n> tag numbers differ between KEM and signature runs, so the operation
+// is taken from the preceding `+DTP:<alg>:<op>:<seconds>` record instead.
+fn parse_speed_mr(stderr: &str, algo: &str) -> Vec<(&'static str, f64)> {
     let mut results = Vec::new();
+    let mut pending: Option<&'static str> = None;
 
-    // Use secure temporary directory to avoid symlink attacks
-    let temp_dir = tempfile::tempdir().context("Failed to create temp directory")?;
-    let key_file = temp_dir.path().join("key.pem");
-    let pub_file = temp_dir.path().join("pub.pem");
-    let msg_file = temp_dir.path().join("msg.txt");
-    let sig_file = temp_dir.path().join("sig.bin");
+    for line in stderr.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("+DTP:") {
+            let fields: Vec<&str> = rest.split(':').collect();
+            pending = match fields.as_slice() {
+                [name, op, _seconds] if *name == algo => speed_operation(op),
+                _ => None,
+            };
+        } else if line.starts_with("+R") {
+            let Some(operation) = pending.take() else {
+                continue;
+            };
+            let fields: Vec<&str> = line.split(':').collect();
+            let [_tag, count, name, elapsed] = fields.as_slice() else {
+                continue;
+            };
+            if *name != algo {
+                continue;
+            }
+            let (Ok(count), Ok(elapsed)) = (count.parse::<u64>(), elapsed.parse::<f64>()) else {
+                continue;
+            };
+            if count == 0 || !elapsed.is_finite() || elapsed <= 0.0 {
+                continue;
+            }
+            results.push((operation, elapsed * 1_000_000.0 / count as f64));
+        }
+    }
 
-    // Create test message
-    fs::write(&msg_file, b"The quick brown fox jumps over the lazy dog")?;
-
-    let key_str = key_file.to_string_lossy();
-    let pub_str = pub_file.to_string_lossy();
-    let msg_str = msg_file.to_string_lossy();
-    let sig_str = sig_file.to_string_lossy();
-
-    // Benchmark keygen
-    let keygen_mean_us = time_openssl_operation(iterations, || {
-        run_openssl_command(
-            &tool.path,
-            &["genpkey", "-algorithm", openssl_algo, "-out", &key_str],
-        )
-    })?;
-    results.push(ExternalBenchResult {
-        tool_name: tool.name.clone(),
-        algorithm: algo.to_string(),
-        operation: "keygen".to_string(),
-        mean_us: keygen_mean_us,
-    });
-
-    // Generate a key for sign/verify benchmarks
-    run_openssl_command(
-        &tool.path,
-        &["genpkey", "-algorithm", openssl_algo, "-out", &key_str],
-    )?;
-
-    // Benchmark sign
-    let sign_mean_us = time_openssl_operation(iterations, || {
-        run_openssl_command(
-            &tool.path,
-            &[
-                "pkeyutl", "-sign", "-inkey", &key_str, "-in", &msg_str, "-out", &sig_str,
-            ],
-        )
-    })?;
-    results.push(ExternalBenchResult {
-        tool_name: tool.name.clone(),
-        algorithm: algo.to_string(),
-        operation: "sign".to_string(),
-        mean_us: sign_mean_us,
-    });
-
-    // Extract public key
-    run_openssl_command(
-        &tool.path,
-        &["pkey", "-in", &key_str, "-pubout", "-out", &pub_str],
-    )?;
-
-    // Benchmark verify
-    let verify_mean_us = time_openssl_operation(iterations, || {
-        run_openssl_command(
-            &tool.path,
-            &[
-                "pkeyutl", "-verify", "-inkey", &pub_str, "-pubin", "-in", &msg_str, "-sigfile",
-                &sig_str,
-            ],
-        )
-    })?;
-    results.push(ExternalBenchResult {
-        tool_name: tool.name.clone(),
-        algorithm: algo.to_string(),
-        operation: "verify".to_string(),
-        mean_us: verify_mean_us,
-    });
-
-    // temp_dir is automatically cleaned up when dropped
-    Ok(results)
+    results
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn mean_microseconds_preserves_fractional_precision() {
-        assert_eq!(mean_microseconds(Duration::from_nanos(1500), 2), 0.75);
+    // Captured stderr of `openssl speed -seconds 1 -mr <ALG>` from OpenSSL 3.5.9.
+    const ML_KEM_768_MR: &str = "\
++DTP:ML-KEM-768:keygen:1
++R15:30719:ML-KEM-768:1.00
++DTP:ML-KEM-768:encaps:1
++R16:49959:ML-KEM-768:0.97
++DTP:ML-KEM-768:decaps:1
++R17:33307:ML-KEM-768:1.02
+";
+
+    const ML_DSA_44_MR: &str = "\
++DTP:ML-DSA-44:keygen:1
++R18:14542:ML-DSA-44:1.00
++DTP:ML-DSA-44:signs:1
++R19:2722:ML-DSA-44:0.98
++DTP:ML-DSA-44:verify:1
++R20:14053:ML-DSA-44:1.00
+";
+
+    fn assert_parsed(actual: &[(&str, f64)], expected: &[(&str, f64)]) {
+        assert_eq!(actual.len(), expected.len(), "{:?}", actual);
+        for ((op, mean), (want_op, want_mean)) in actual.iter().zip(expected) {
+            assert_eq!(op, want_op);
+            assert!((mean - want_mean).abs() < 1e-9, "{}: {}", op, mean);
+        }
     }
 
     #[test]
-    fn time_openssl_operation_runs_the_requested_iterations() {
-        let mut calls = 0;
-
-        time_openssl_operation(4, || {
-            calls += 1;
-            Ok(())
-        })
-        .unwrap();
-
-        assert_eq!(calls, 4);
+    fn parse_speed_mr_reads_kem_operations() {
+        assert_parsed(
+            &parse_speed_mr(ML_KEM_768_MR, "ML-KEM-768"),
+            &[
+                ("keygen", 1.00e6 / 30719.0),
+                ("encaps", 0.97e6 / 49959.0),
+                ("decaps", 1.02e6 / 33307.0),
+            ],
+        );
     }
 
     #[test]
-    fn time_openssl_operation_stops_at_the_first_error() {
-        let mut calls = 0;
+    fn parse_speed_mr_reads_signature_operations() {
+        assert_parsed(
+            &parse_speed_mr(ML_DSA_44_MR, "ML-DSA-44"),
+            &[
+                ("keygen", 1.00e6 / 14542.0),
+                ("sign", 0.98e6 / 2722.0),
+                ("verify", 1.00e6 / 14053.0),
+            ],
+        );
+    }
 
-        let error = time_openssl_operation(5, || {
-            calls += 1;
-            if calls == 3 {
-                anyhow::bail!("expected failure");
-            }
-            Ok(())
-        })
-        .unwrap_err();
+    #[test]
+    fn parse_speed_mr_skips_records_it_does_not_understand() {
+        let output = "\
++R15:100:ML-KEM-768:1.00
++DTP:ML-KEM-768:keygen:1
++R15:0:ML-KEM-768:1.00
++DTP:ML-KEM-768:rekey:1
++R16:100:ML-KEM-768:1.00
++DTP:ML-KEM-512:encaps:1
++R16:100:ML-KEM-512:1.00
++DTP:ML-KEM-768:decaps:1
++R17:abc:ML-KEM-768:1.00
+";
 
-        assert_eq!(calls, 3);
-        assert_eq!(error.to_string(), "expected failure");
+        assert!(parse_speed_mr(output, "ML-KEM-768").is_empty());
+        assert!(parse_speed_mr("speed: Unknown algorithm X", "ML-KEM-768").is_empty());
     }
 }

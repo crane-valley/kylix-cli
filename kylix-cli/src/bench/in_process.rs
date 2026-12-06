@@ -16,12 +16,12 @@ where
     F: FnMut(),
 {
     // Warmup
-    for _ in 0..10 {
+    for _ in 0..iterations.min(10) {
         f();
     }
 
     // Actual benchmark
-    let mut times = Vec::with_capacity(iterations as usize);
+    let mut times = Vec::with_capacity(iterations.min(super::MAX_ITERATIONS) as usize);
     for _ in 0..iterations {
         let start = Instant::now();
         f();
@@ -74,17 +74,6 @@ fn bench_kem_variant<K: Kem>(algo_name: &str, iterations: u64) -> Vec<BenchmarkR
     results
 }
 
-/// Run benchmarks for ML-KEM algorithms
-pub(super) fn bench_ml_kem(algo: Algorithm, iterations: u64) -> Vec<BenchmarkResult> {
-    let algo_name = algo.to_string();
-    match algo {
-        Algorithm::MlKem512 => bench_kem_variant::<MlKem512>(&algo_name, iterations),
-        Algorithm::MlKem768 => bench_kem_variant::<MlKem768>(&algo_name, iterations),
-        Algorithm::MlKem1024 => bench_kem_variant::<MlKem1024>(&algo_name, iterations),
-        _ => Vec::new(),
-    }
-}
-
 /// Generic benchmark for DSA algorithms
 fn bench_dsa_variant<S: Signer>(
     algo_name: &str,
@@ -130,25 +119,18 @@ fn bench_dsa_variant<S: Signer>(
     results
 }
 
-/// Run benchmarks for ML-DSA algorithms
-pub(super) fn bench_ml_dsa(algo: Algorithm, iterations: u64) -> Vec<BenchmarkResult> {
+/// Run benchmarks for one algorithm
+pub(super) fn bench_algorithm(algo: Algorithm, iterations: u64) -> Vec<BenchmarkResult> {
     let algo_name = algo.to_string();
     let message = b"The quick brown fox jumps over the lazy dog";
 
     match algo {
+        Algorithm::MlKem512 => bench_kem_variant::<MlKem512>(&algo_name, iterations),
+        Algorithm::MlKem768 => bench_kem_variant::<MlKem768>(&algo_name, iterations),
+        Algorithm::MlKem1024 => bench_kem_variant::<MlKem1024>(&algo_name, iterations),
         Algorithm::MlDsa44 => bench_dsa_variant::<MlDsa44>(&algo_name, iterations, message),
         Algorithm::MlDsa65 => bench_dsa_variant::<MlDsa65>(&algo_name, iterations, message),
         Algorithm::MlDsa87 => bench_dsa_variant::<MlDsa87>(&algo_name, iterations, message),
-        _ => Vec::new(),
-    }
-}
-
-/// Run benchmarks for SLH-DSA algorithms
-pub(super) fn bench_slh_dsa(algo: Algorithm, iterations: u64) -> Vec<BenchmarkResult> {
-    let algo_name = algo.to_string();
-    let message = b"The quick brown fox jumps over the lazy dog";
-
-    match algo {
         Algorithm::SlhDsaShake128s => {
             bench_dsa_variant::<SlhDsaShake128s>(&algo_name, iterations, message)
         }
@@ -167,6 +149,5 @@ pub(super) fn bench_slh_dsa(algo: Algorithm, iterations: u64) -> Vec<BenchmarkRe
         Algorithm::SlhDsaShake256f => {
             bench_dsa_variant::<SlhDsaShake256f>(&algo_name, iterations, message)
         }
-        _ => Vec::new(),
     }
 }

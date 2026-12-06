@@ -37,7 +37,6 @@ CLI tool for kylix-pqc post-quantum cryptography library.
 | Task | Priority | Notes |
 |------|----------|-------|
 | OpenSSL CI Compare | LOW | Add OpenSSL 3.5+ to bench compare CI (requires source build) |
-| OpenSSL Dedup | LOW | Extract common logic from KEM/SIG benchmark functions |
 | liboqs Parsing | LOW | Parse column headers instead of hardcoded indices |
 | wolfSSL Support | LOW | Add wolfSSL as external benchmark tool |
 | Overwrite Protection | LOW | Refuse to overwrite existing output files without `--force` (wide script impact) |

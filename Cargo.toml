@@ -41,12 +41,24 @@ which = "8.0"
 tempfile = "3.27"
 criterion = { version = "0.8", features = ["html_reports"] }
 
-# Optimize crypto-heavy dependency in dev/test builds.
-# Without this, kylix-pqc runs at opt-level=0 and is ~100x slower.
-[profile.dev.package.kylix-pqc]
-opt-level = 2
-[profile.test.package.kylix-pqc]
-opt-level = 2
+# Optimize the crates that do the crypto work in dev/test builds. kylix-pqc only
+# re-exports them, so an override on kylix-pqc alone leaves them at opt-level 0
+# (ML-KEM-768 keygen ~18x slower, SLH-DSA signing takes seconds).
+[profile.dev.package]
+kylix-core = { opt-level = 2 }
+kylix-ml-kem = { opt-level = 2 }
+kylix-ml-dsa = { opt-level = 2 }
+kylix-slh-dsa = { opt-level = 2 }
+sha3 = { opt-level = 2 }
+keccak = { opt-level = 2 }
+
+[profile.test.package]
+kylix-core = { opt-level = 2 }
+kylix-ml-kem = { opt-level = 2 }
+kylix-ml-dsa = { opt-level = 2 }
+kylix-slh-dsa = { opt-level = 2 }
+sha3 = { opt-level = 2 }
+keccak = { opt-level = 2 }
 
 [profile.release]
 lto = true
