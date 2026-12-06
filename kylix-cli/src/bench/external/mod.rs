@@ -3,8 +3,9 @@ mod openssl;
 
 use std::path::PathBuf;
 
+use super::CompareTool;
 use liboqs::{detect_liboqs, run_liboqs_kem_benchmark, run_liboqs_sig_benchmark};
-use openssl::{detect_openssl, run_openssl_kem_benchmark, run_openssl_sig_benchmark};
+use openssl::{detect_openssl, run_openssl_benchmark};
 
 /// Detected external PQC tool
 #[derive(Debug, Clone)]
@@ -24,25 +25,21 @@ pub(super) struct ExternalBenchResult {
 }
 
 /// Detect available external PQC tools
-pub(super) fn detect_external_tools(filter: Option<&Vec<String>>) -> Vec<ExternalTool> {
+pub(super) fn detect_external_tools(filter: Option<&Vec<CompareTool>>) -> Vec<ExternalTool> {
     let mut tools = Vec::new();
 
     // Check if tool should be included based on filter
-    let should_include = |name: &str| -> bool {
-        filter
-            .as_ref()
-            .map_or(true, |f| f.iter().any(|s| s.eq_ignore_ascii_case(name)))
-    };
+    let should_include = |tool: CompareTool| -> bool { filter.map_or(true, |f| f.contains(&tool)) };
 
     // Detect liboqs speed_kem tool
-    if should_include("liboqs") {
+    if should_include(CompareTool::Liboqs) {
         if let Some(tool) = detect_liboqs() {
             tools.push(tool);
         }
     }
 
     // Detect OpenSSL 3.5+ with PQC support
-    if should_include("openssl") {
+    if should_include(CompareTool::Openssl) {
         if let Some(tool) = detect_openssl() {
             tools.push(tool);
         }
@@ -68,11 +65,7 @@ pub(super) fn run_external_benchmarks(
                 run_liboqs_sig_benchmark(tool, algo, iterations)
             }
         } else if tool.name == "OpenSSL" {
-            if is_kem {
-                run_openssl_kem_benchmark(tool, algo, iterations)
-            } else {
-                run_openssl_sig_benchmark(tool, algo, iterations)
-            }
+            run_openssl_benchmark(tool, algo, is_kem)
         } else {
             Ok(vec![])
         };
@@ -87,4 +80,28 @@ pub(super) fn run_external_benchmarks(
     }
 
     results
+}
+
+/// Warn when a tool's output did not yield every expected operation, so a
+/// missing row in the comparison is never silent.
+fn warn_if_incomplete(
+    source: &str,
+    algo: &str,
+    expected: &[&str],
+    results: &[ExternalBenchResult],
+) {
+    let missing: Vec<&str> = expected
+        .iter()
+        .copied()
+        .filter(|op| !results.iter().any(|r| r.operation == *op))
+        .collect();
+    if !missing.is_empty() {
+        eprintln!(
+            "Warning: could not read {} output for {}: expected {}, missing {}",
+            source,
+            algo,
+            expected.join(", "),
+            missing.join(", ")
+        );
+    }
 }

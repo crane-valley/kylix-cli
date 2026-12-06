@@ -66,5 +66,5 @@ keygen, encaps, decaps, sign, verify, info, completions, bench (feature-gated)
 
 - `cargo bench`: Criterion-based microbenchmarks (kylix-bench/benches/)
 - `kylix bench` CLI subcommand: custom runner using kylix-bench report types
-- Comparative benchmarks against liboqs and OpenSSL (via env var tool detection)
-- Dev/test profiles use opt-level=2 for kylix-pqc (avoids ~100x slowdown)
+- Comparative benchmarks against liboqs (speed_kem/speed_sig) and OpenSSL (`openssl speed -mr`), via env var tool detection
+- Dev/test profiles use opt-level=2 for kylix-core, kylix-ml-kem, kylix-ml-dsa, kylix-slh-dsa, sha3 and keccak (kylix-pqc is only a re-export facade)

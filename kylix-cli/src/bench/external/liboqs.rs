@@ -1,8 +1,8 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{ExternalBenchResult, ExternalTool};
+use super::{warn_if_incomplete, ExternalBenchResult, ExternalTool};
 
 // liboqs benchmark duration estimation constants
 //
@@ -100,9 +100,9 @@ pub(super) fn detect_liboqs() -> Option<ExternalTool> {
         let stderr_text = String::from_utf8_lossy(&output.stderr);
         let help_text = format!("{}{}", stdout_text, stderr_text);
 
-        // Extract version info if available
-        // Note: liboqs speed_kem doesn't output version in --help, so we just mark as "detected"
-        if help_text.contains("speed_kem") || help_text.contains("Usage") {
+        // liboqs speed_kem doesn't output a version in --help, so we just mark it as "detected".
+        // A bare "Usage" match would accept any CLI pointed to by LIBOQS_SPEED_KEM.
+        if help_text.contains("speed_kem") {
             return Some(ExternalTool {
                 name: "liboqs".to_string(),
                 path,
@@ -128,7 +128,7 @@ pub(super) fn run_liboqs_kem_benchmark(
         "ML-KEM-512" => "ML-KEM-512",
         "ML-KEM-768" => "ML-KEM-768",
         "ML-KEM-1024" => "ML-KEM-1024",
-        _ => return Ok(vec![]),
+        _ => bail!("{} is not covered by the liboqs comparison", algo),
     };
 
     // Convert iterations to approximate duration (min 1s)
@@ -151,7 +151,14 @@ pub(super) fn run_liboqs_kem_benchmark(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_liboqs_output(&stdout, &tool.name, algo)
+    let results = parse_liboqs_output(&stdout, &tool.name, algo)?;
+    warn_if_incomplete(
+        "liboqs speed_kem",
+        algo,
+        &["keygen", "encaps", "decaps"],
+        &results,
+    );
+    Ok(results)
 }
 
 /// Run liboqs signature benchmark
@@ -168,7 +175,7 @@ pub(super) fn run_liboqs_sig_benchmark(
         "ML-DSA-44" => "ML-DSA-44",
         "ML-DSA-65" => "ML-DSA-65",
         "ML-DSA-87" => "ML-DSA-87",
-        _ => return Ok(vec![]),
+        _ => bail!("{} is not covered by the liboqs comparison", algo),
     };
 
     let sig_path = find_speed_sig(&tool.path, || which::which("speed_sig").ok())?;
@@ -193,7 +200,14 @@ pub(super) fn run_liboqs_sig_benchmark(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_liboqs_output(&stdout, &tool.name, algo)
+    let results = parse_liboqs_output(&stdout, &tool.name, algo)?;
+    warn_if_incomplete(
+        "liboqs speed_sig",
+        algo,
+        &["keygen", "sign", "verify"],
+        &results,
+    );
+    Ok(results)
 }
 
 fn find_speed_sig<F>(speed_kem_path: &Path, fallback: F) -> Result<PathBuf>

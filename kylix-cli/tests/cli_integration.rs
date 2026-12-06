@@ -580,12 +580,15 @@ mod error_handling {
 
     #[test]
     #[cfg(feature = "bench")]
-    fn test_bench_zero_iterations() {
-        kylix()
-            .args(["bench", "--iterations", "0"])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("at least 1"));
+    fn test_bench_iterations_out_of_range() {
+        for iterations in ["0", "1000001", "18446744073709551615"] {
+            kylix()
+                .args(["bench", "-a", "ml-kem-512", "--iterations", iterations])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("is not in 1..=1000000"))
+                .stderr(predicate::str::contains("panicked").not());
+        }
     }
 }
 
