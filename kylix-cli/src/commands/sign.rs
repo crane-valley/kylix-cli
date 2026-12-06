@@ -5,8 +5,13 @@ use std::fs;
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
-use crate::cli::{Algorithm, OutputFormat};
-use crate::io::{decode_input, encode_output};
+use crate::cli::{Algorithm, OutputFormat, KEY_ENCODING_HINT};
+use crate::io::{decode_input, encode_output, require_pem_label, InputFormat};
+
+const SIGNING_KEY_LABELS: [&str; 2] = [
+    Algorithm::MlDsa65.info().sec_label,
+    Algorithm::SlhDsaShake128s.info().sec_label,
+];
 
 /// Sign a file with ML-DSA or SLH-DSA
 pub(crate) fn cmd_sign(
@@ -20,16 +25,15 @@ pub(crate) fn cmd_sign(
 ) -> Result<()> {
     let sk_data =
         Zeroizing::new(fs::read_to_string(key).context("Failed to read signing key file")?);
-    let sk_bytes = Zeroizing::new(decode_input(&sk_data, key_format.or(format)).map_err(|e| {
-        if key_format.is_some() {
-            anyhow::anyhow!(
-                "Failed to decode signing key. \
-                     Check that --key-format matches the key file encoding."
-            )
-        } else {
-            e
-        }
-    })?);
+    let key = decode_input(
+        &sk_data,
+        "signing key",
+        InputFormat::secret_key(key_format, format),
+        &SIGNING_KEY_LABELS,
+    )?;
+    let key_label = key.pem_label;
+    let hex_hint = key.hex_hint;
+    let sk_bytes = Zeroizing::new(key.bytes);
     drop(sk_data); // zeroize raw key string immediately after decoding
 
     let out_format = format.unwrap_or_default();
@@ -42,17 +46,20 @@ pub(crate) fn cmd_sign(
         }
         let expected_size = a.info().sec_key_size;
         if sk_bytes.len() != expected_size {
-            bail!(
-                "Key size {} bytes does not match algorithm {} (expected {} bytes)",
+            return Err(hex_hint.explain(anyhow::anyhow!(
+                "Key size {} bytes does not match algorithm {} (expected {} bytes). {}",
                 sk_bytes.len(),
                 a,
-                expected_size
-            );
+                expected_size,
+                KEY_ENCODING_HINT
+            )));
         }
         a
     } else {
-        Algorithm::detect_dsa_from_signing_key(sk_bytes.len())?
+        Algorithm::detect_dsa_from_signing_key(sk_bytes.len())
+            .map_err(|err| hex_hint.explain(err))?
     };
+    require_pem_label("signing key", key_label, algo.info().sec_label)?;
 
     if verbose {
         eprintln!("Detected algorithm: {}", algo);
@@ -121,13 +128,8 @@ pub(crate) fn cmd_sign(
     };
     drop(sk_bytes); // zeroize signing key bytes immediately after signing
 
-    let sig_label = if algo.is_slh_dsa() {
-        "SLH-DSA SIGNATURE"
-    } else {
-        "ML-DSA SIGNATURE"
-    };
-    let sig_encoded = encode_output(&sig_bytes, out_format, sig_label);
-    fs::write(output, &sig_encoded).context("Failed to write signature")?;
+    let sig_encoded = encode_output(&sig_bytes, out_format, algo.output_label());
+    fs::write(output, sig_encoded.as_bytes()).context("Failed to write signature")?;
 
     if verbose {
         eprintln!("Signature size: {} bytes", sig_bytes.len());

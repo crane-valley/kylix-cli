@@ -2,11 +2,10 @@ use anyhow::{Context, Result};
 use kylix_pqc::ml_dsa::{self, Signer};
 use kylix_pqc::ml_kem::{self, Kem};
 use kylix_pqc::slh_dsa;
-use std::fs;
 use zeroize::Zeroizing;
 
 use crate::cli::{Algorithm, OutputFormat};
-use crate::io::{encode_output, write_secret_file};
+use crate::io::{encode_output, PendingFile};
 
 /// Generate a key pair for the specified algorithm
 pub(crate) fn cmd_keygen(
@@ -43,16 +42,20 @@ pub(crate) fn cmd_keygen(
 
     let out_format = format.unwrap_or_default();
     let pk_encoded = encode_output(&pk_bytes, out_format, pk_label);
-    let sk_encoded = Zeroizing::new(encode_output(&sk_bytes, out_format, sk_label));
+    let sk_encoded = encode_output(&sk_bytes, out_format, sk_label);
     // sk_bytes is Zeroizing<Vec<u8>>, automatically zeroized on drop
 
     let pub_path = format!("{}.pub", output);
     let sec_path = format!("{}.sec", output);
 
-    fs::write(&pub_path, &pk_encoded).context("Failed to write public key")?;
-    // Use restrictive permissions (0o600) for secret key on Unix
-    write_secret_file(sec_path.as_ref(), &sk_encoded)?;
+    // Both files are staged before either destination is touched, so a failure up to the first
+    // rename leaves an existing key pair intact.
+    let pub_pending = PendingFile::public(pub_path.as_ref(), &pk_encoded)
+        .context("Failed to write public key")?;
+    let sec_pending = PendingFile::secret(sec_path.as_ref(), &sk_encoded)?;
     drop(sk_encoded); // zeroize encoded secret key immediately after writing
+    sec_pending.commit()?;
+    pub_pending.commit().context("Failed to write public key")?;
 
     if verbose {
         eprintln!("Public key size: {} bytes", pk_size);

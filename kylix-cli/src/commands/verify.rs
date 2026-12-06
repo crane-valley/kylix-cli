@@ -4,8 +4,13 @@ use kylix_pqc::slh_dsa;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::cli::{Algorithm, OutputFormat};
-use crate::io::decode_input;
+use crate::cli::{Algorithm, OutputFormat, KEY_ENCODING_HINT};
+use crate::io::{decode_input, require_pem_label, InputFormat};
+
+const VERIFICATION_KEY_LABELS: [&str; 2] = [
+    Algorithm::MlDsa65.info().pub_label,
+    Algorithm::SlhDsaShake128s.info().pub_label,
+];
 
 /// Verify a signature with ML-DSA or SLH-DSA
 pub(crate) fn cmd_verify(
@@ -18,16 +23,13 @@ pub(crate) fn cmd_verify(
     verbose: bool,
 ) -> Result<()> {
     let pk_data = fs::read_to_string(pubkey).context("Failed to read public key file")?;
-    let pk_bytes = decode_input(&pk_data, key_format.or(format)).map_err(|e| {
-        if key_format.is_some() {
-            anyhow::anyhow!(
-                "Failed to decode public key. \
-                 Check that --key-format matches the key file encoding."
-            )
-        } else {
-            e
-        }
-    })?;
+    let key = decode_input(
+        &pk_data,
+        "public key",
+        InputFormat::key(key_format, format),
+        &VERIFICATION_KEY_LABELS,
+    )?;
+    let pk_bytes = key.bytes;
 
     // Use explicit algorithm if provided, otherwise detect from key size
     let algo = if let Some(a) = explicit_algo {
@@ -37,17 +39,20 @@ pub(crate) fn cmd_verify(
         }
         let expected_size = a.info().pub_key_size;
         if pk_bytes.len() != expected_size {
-            bail!(
-                "Key size {} bytes does not match algorithm {} (expected {} bytes)",
+            return Err(key.hex_hint.explain(anyhow::anyhow!(
+                "Key size {} bytes does not match algorithm {} (expected {} bytes). {}",
                 pk_bytes.len(),
                 a,
-                expected_size
-            );
+                expected_size,
+                KEY_ENCODING_HINT
+            )));
         }
         a
     } else {
-        Algorithm::detect_dsa_from_verification_key(pk_bytes.len())?
+        Algorithm::detect_dsa_from_verification_key(pk_bytes.len())
+            .map_err(|err| key.hex_hint.explain(err))?
     };
+    require_pem_label("public key", key.pem_label, algo.info().pub_label)?;
 
     if verbose {
         eprintln!("Detected algorithm: {}", algo);
@@ -56,7 +61,13 @@ pub(crate) fn cmd_verify(
 
     let message = fs::read(input).context("Failed to read input file")?;
     let sig_data = fs::read_to_string(signature).context("Failed to read signature file")?;
-    let sig_bytes = decode_input(&sig_data, format)?;
+    let sig_bytes = decode_input(
+        &sig_data,
+        "signature",
+        InputFormat::artifact(format),
+        &[algo.output_label()],
+    )?
+    .bytes;
 
     if verbose {
         eprintln!("Message size: {} bytes", message.len());

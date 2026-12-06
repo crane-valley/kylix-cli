@@ -31,6 +31,9 @@ serde_json.workspace = true
 kylix-bench = { workspace = true, optional = true }
 which = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 assert_cmd = "2.0"
 predicates = "3.1"

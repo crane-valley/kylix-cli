@@ -42,24 +42,24 @@ keygen, encaps, decaps, sign, verify, info, completions, bench (feature-gated)
 ### Input Format Handling (io.rs)
 
 - Auto-detection order: PEM (by header), hex (all hex digits + even length), base64 (fallback)
-- PEM: label validation ensures BEGIN/END labels match exactly
+- PEM: BEGIN/END labels must match each other and the kind and algorithm family the operation expects; no fallback to hex/base64 after a PEM header
+- Explicit base64 is always decoded as base64; a hex-looking input whose size then mismatches gets a hint naming the flag to change
 - `--format` flag for explicit format override (hex/base64/pem)
 - `--key-format` flag overrides `--format` for key file decoding (enables cross-format workflows)
 
 ### Output Security
 
-- Design intent: secret outputs (shared secrets, secret keys) should go to `--secret-file` or stderr, not stdout
-- Current CLI behavior:
-  - `decaps` prints the shared secret to stdout when `--secret-file` is not provided
-  - `encaps` prints the shared secret to stdout when `-o/--output` is set (ciphertext goes to the output file)
+- Secret outputs never go to stdout: shared secrets go to `--secret-file`, or to stderr only when it is a terminal (for decaps, stdout too); otherwise encaps/decaps refuse before doing any work. Secret keys go to files (docs/adr/0001)
+- Secret files are written through `PendingFile` (io.rs): owner-only temp file (0o600 on Unix, protected owner-only DACL on Windows via io/windows_secret.rs), then rename
 - All sensitive buffers wrapped in `Zeroizing<T>` for automatic drop-based cleanup
-- PEM encoding path uses deep zeroization for intermediate base64 + wrapped strings
+- PEM text is built in one exact-size zeroizing allocation (no intermediate strings)
 
 ### Module Structure
 
 - cli.rs: clap derive-based argument parsing + CLI types/enums (dispatch is in main.rs)
 - commands/: files for most subcommands (bench is in bench.rs, feature-gated)
-- io.rs: hex/base64/PEM encode/decode with zeroization
+- io.rs: hex/base64/PEM encode/decode with zeroization, atomic output files
+- io/windows_secret.rs: the only `unsafe` (Windows owner-only file creation)
 - macros.rs: 6 dispatch macros (kem_keygen!, dsa_keygen!, etc.) to deduplicate match arms
 
 ### Benchmarking (kylix-bench crate)

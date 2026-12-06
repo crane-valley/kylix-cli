@@ -1,4 +1,5 @@
 use anyhow::{bail, Result};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use kylix_pqc::ml_dsa::{MlDsa44, MlDsa65, MlDsa87, Signer};
@@ -50,7 +51,11 @@ pub(crate) enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
 
-        /// Write shared secret to file instead of printing to console
+        /// Write the shared secret to this file (readable by the current user only).
+        /// When omitted, it is printed to stderr only if stderr is a terminal, as
+        /// "Shared secret: <value>" (with -f pem, a "Shared secret:" line followed by the PEM
+        /// block); otherwise the command fails before producing any output.
+        /// The shared secret is never written to stdout.
         #[arg(long = "secret-file")]
         secret_file: Option<PathBuf>,
 
@@ -76,7 +81,11 @@ pub(crate) enum Commands {
         #[arg(short, long)]
         input: Option<PathBuf>,
 
-        /// Write shared secret to file instead of printing to console
+        /// Write the shared secret to this file (readable by the current user only).
+        /// When omitted, it is printed to stderr only if both stderr and stdout are terminals, as
+        /// "Shared secret: <value>" (with -f pem, a "Shared secret:" line followed by the PEM
+        /// block); otherwise the command fails before producing any output.
+        /// The shared secret is never written to stdout.
         #[arg(long = "secret-file")]
         secret_file: Option<PathBuf>,
 
@@ -117,8 +126,8 @@ pub(crate) enum Commands {
         #[arg(long, value_enum)]
         key_format: Option<OutputFormat>,
 
-        /// Algorithm (required for SLH-DSA to distinguish -s/-f variants)
-        #[arg(long, value_enum)]
+        /// Signature algorithm (required for SLH-DSA to distinguish -s/-f variants)
+        #[arg(long, value_parser = signature_algorithm_parser())]
         algo: Option<Algorithm>,
     },
 
@@ -147,8 +156,8 @@ pub(crate) enum Commands {
         #[arg(long, value_enum)]
         key_format: Option<OutputFormat>,
 
-        /// Algorithm (required for SLH-DSA to distinguish -s/-f variants)
-        #[arg(long, value_enum)]
+        /// Signature algorithm (required for SLH-DSA to distinguish -s/-f variants)
+        #[arg(long, value_parser = signature_algorithm_parser())]
         algo: Option<Algorithm>,
     },
 
@@ -194,6 +203,16 @@ pub(crate) enum Commands {
         #[arg(long, value_enum, value_delimiter = ',', requires = "compare")]
         with: Option<Vec<crate::bench::CompareTool>>,
     },
+}
+
+fn signature_algorithm_parser() -> impl TypedValueParser<Value = Algorithm> {
+    PossibleValuesParser::new(
+        Algorithm::value_variants()
+            .iter()
+            .filter(|algo| !algo.is_kem())
+            .filter_map(|algo| algo.to_possible_value()),
+    )
+    .try_map(|name| Algorithm::from_str(&name, false))
 }
 
 /// Supported post-quantum cryptographic algorithms for CLI operations.
@@ -249,6 +268,16 @@ impl Algorithm {
         )
     }
 
+    pub(crate) fn output_label(&self) -> &'static str {
+        if self.is_kem() {
+            "ML-KEM CIPHERTEXT"
+        } else if self.is_slh_dsa() {
+            "SLH-DSA SIGNATURE"
+        } else {
+            "ML-DSA SIGNATURE"
+        }
+    }
+
     /// Returns true if this is an SLH-DSA algorithm
     pub(crate) fn is_slh_dsa(&self) -> bool {
         matches!(
@@ -281,6 +310,8 @@ impl std::fmt::Display for Algorithm {
         }
     }
 }
+
+pub(crate) const KEY_ENCODING_HINT: &str = "If the key file is in a different encoding than the one selected, set --format or --key-format to match it.";
 
 /// Algorithm metadata for size detection and display.
 pub struct AlgorithmInfo {
@@ -389,11 +420,12 @@ impl Algorithm {
             MlKem768::ENCAPSULATION_KEY_SIZE => Ok(Algorithm::MlKem768),
             MlKem1024::ENCAPSULATION_KEY_SIZE => Ok(Algorithm::MlKem1024),
             _ => bail!(
-                "Unknown public key size: {} bytes. Expected {}, {}, or {}.",
+                "Unknown public key size: {} bytes. Expected {}, {}, or {}. {}",
                 size,
                 MlKem512::ENCAPSULATION_KEY_SIZE,
                 MlKem768::ENCAPSULATION_KEY_SIZE,
-                MlKem1024::ENCAPSULATION_KEY_SIZE
+                MlKem1024::ENCAPSULATION_KEY_SIZE,
+                KEY_ENCODING_HINT
             ),
         }
     }
@@ -405,11 +437,12 @@ impl Algorithm {
             MlKem768::DECAPSULATION_KEY_SIZE => Ok(Algorithm::MlKem768),
             MlKem1024::DECAPSULATION_KEY_SIZE => Ok(Algorithm::MlKem1024),
             _ => bail!(
-                "Unknown secret key size: {} bytes. Expected {}, {}, or {}.",
+                "Unknown secret key size: {} bytes. Expected {}, {}, or {}. {}",
                 size,
                 MlKem512::DECAPSULATION_KEY_SIZE,
                 MlKem768::DECAPSULATION_KEY_SIZE,
-                MlKem1024::DECAPSULATION_KEY_SIZE
+                MlKem1024::DECAPSULATION_KEY_SIZE,
+                KEY_ENCODING_HINT
             ),
         }
     }
@@ -440,8 +473,9 @@ impl Algorithm {
                 size
             ),
             _ => bail!(
-                "Unknown signing key size: {} bytes. Expected ML-DSA (2560/4032/4896) or SLH-DSA (64/96/128).",
-                size
+                "Unknown signing key size: {} bytes. Expected ML-DSA (2560/4032/4896) or SLH-DSA (64/96/128). {}",
+                size,
+                KEY_ENCODING_HINT
             ),
         }
     }
@@ -472,8 +506,9 @@ impl Algorithm {
                 size
             ),
             _ => bail!(
-                "Unknown verification key size: {} bytes. Expected ML-DSA (1312/1952/2592) or SLH-DSA (32/48/64).",
-                size
+                "Unknown verification key size: {} bytes. Expected ML-DSA (1312/1952/2592) or SLH-DSA (32/48/64). {}",
+                size,
+                KEY_ENCODING_HINT
             ),
         }
     }
