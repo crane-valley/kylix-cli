@@ -5,7 +5,11 @@ use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 use crate::cli::{Algorithm, OutputFormat};
-use crate::io::{decode_input, encode_output, write_secret_file};
+use crate::io::{
+    decode_input, encode_output, write_secret_file, write_secret_to_stderr, InputFormat,
+};
+
+const PUBLIC_KEY_LABELS: [&str; 1] = [Algorithm::MlKem768.info().pub_label];
 
 /// Encapsulate a shared secret
 pub(crate) fn cmd_encaps(
@@ -17,20 +21,18 @@ pub(crate) fn cmd_encaps(
     verbose: bool,
 ) -> Result<()> {
     let pk_data = fs::read_to_string(pubkey).context("Failed to read public key file")?;
-    let pk_bytes = decode_input(&pk_data, key_format.or(format)).map_err(|e| {
-        if key_format.is_some() {
-            anyhow::anyhow!(
-                "Failed to decode public key. \
-                 Check that --key-format matches the key file encoding."
-            )
-        } else {
-            e
-        }
-    })?;
+    let key = decode_input(
+        &pk_data,
+        "public key",
+        InputFormat::key(key_format, format),
+        &PUBLIC_KEY_LABELS,
+    )?;
+    let pk_bytes = key.bytes;
 
     let out_format = format.unwrap_or_default();
 
-    let algo = Algorithm::detect_kem_from_pub_key(pk_bytes.len())?;
+    let algo = Algorithm::detect_kem_from_pub_key(pk_bytes.len())
+        .map_err(|err| key.hex_hint.explain(err))?;
 
     if verbose {
         eprintln!("Detected algorithm: {}", algo);
@@ -46,30 +48,29 @@ pub(crate) fn cmd_encaps(
     };
     let ss_bytes = Zeroizing::new(ss_bytes_raw);
 
-    let ct_encoded = encode_output(&ct_bytes, out_format, "ML-KEM CIPHERTEXT");
+    let ct_encoded = encode_output(&ct_bytes, out_format, algo.output_label());
 
     if let Some(out_path) = output {
-        fs::write(out_path, &ct_encoded).context("Failed to write ciphertext")?;
+        fs::write(out_path, ct_encoded.as_bytes()).context("Failed to write ciphertext")?;
         if verbose {
             eprintln!("Ciphertext written to: {}", out_path.display());
             eprintln!("Ciphertext size: {} bytes", ct_bytes.len());
         }
     } else {
-        println!("{}", ct_encoded);
+        println!("{}", ct_encoded.as_str());
     }
 
     let ss_len = ss_bytes.len();
-    let ss_encoded = Zeroizing::new(encode_output(&ss_bytes, out_format, "SHARED SECRET"));
+    let ss_encoded = encode_output(&ss_bytes, out_format, "SHARED SECRET");
     drop(ss_bytes); // zeroize shared secret bytes immediately after encoding
     if let Some(sf_path) = secret_file {
         write_secret_file(sf_path, &ss_encoded)?;
         if verbose {
             eprintln!("Shared secret written to: {}", sf_path.display());
         }
-    } else if output.is_some() {
-        println!("Shared secret: {}", ss_encoded.as_str());
     } else {
-        eprintln!("Shared secret: {}", ss_encoded.as_str());
+        write_secret_to_stderr("Shared secret", &ss_encoded)
+            .context("Failed to write shared secret to stderr")?;
     }
     drop(ss_encoded); // zeroize encoded shared secret immediately after output
 

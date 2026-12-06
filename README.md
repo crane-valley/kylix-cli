@@ -10,9 +10,12 @@ Command-line interface for post-quantum cryptography operations using the [Kylix
 > [!WARNING]
 > This CLI uses the [Kylix](https://github.com/crane-valley/kylix) library, which is experimental and has **NOT been audited**. It is **NOT intended for production use**.
 
-See [SECURITY.md](https://github.com/crane-valley/kylix/blob/main/SECURITY.md) for security policy and vulnerability reporting.
+See [SECURITY.md](SECURITY.md) for this CLI's security policy and vulnerability reporting (issues in the cryptographic library go to [crane-valley/kylix](https://github.com/crane-valley/kylix/blob/main/SECURITY.md)).
 
 ## Installation
+
+> [!WARNING]
+> The pre-built installers and binaries currently ship v0.5.3, which predates the changes in the Unreleased section of [CHANGELOG.md](CHANGELOG.md), including the pure-signature change: v0.5.3 prints shared secrets to stdout and makes non-standard signatures. Until a new release is published, the current behavior requires building from source with the `cargo install --locked --git ...` command below (`kylix --version` on a source build of `main` still reports `0.5.3`).
 
 ### Pre-built Binaries
 
@@ -49,37 +52,51 @@ cargo install --locked --git https://github.com/crane-valley/kylix-cli kylix-cli
 
 ```sh
 # ML-KEM (Key Encapsulation)
-kylix keygen -a ml-kem-768 -o mykey
+kylix keygen -a ml-kem-768 -o kem
 
 # ML-DSA (Digital Signature)
-kylix keygen -a ml-dsa-65 -o mykey
+kylix keygen -a ml-dsa-65 -o dsa
 
 # SLH-DSA (Stateless Hash-Based Signature)
-kylix keygen -a slh-dsa-shake-128f -o mykey
+kylix keygen -a slh-dsa-shake-128f -o slh
 ```
 
 ### Encapsulation/Decapsulation (ML-KEM)
 
 ```sh
-# Encapsulate (creates shared secret and ciphertext)
-kylix encaps --pub mykey.pub -o ciphertext.ct
+# Encapsulate (writes ciphertext to file and shared secret to owner-only file)
+kylix encaps --pub kem.pub -o ciphertext.ct --secret-file sender.secret
 
-# Decapsulate (recovers shared secret from ciphertext)
-kylix decaps --key mykey.sec -i ciphertext.ct
+# Decapsulate (recovers shared secret to owner-only file)
+kylix decaps --key kem.sec -i ciphertext.ct --secret-file receiver.secret
 
-# Write shared secret to file instead of console
-kylix encaps --pub mykey.pub -o ciphertext.ct --secret-file shared.secret
-kylix decaps --key mykey.sec -i ciphertext.ct --secret-file shared.secret
+# Without --secret-file, the shared secret is printed to stderr as "Shared secret: <hex>", never stdout
+kylix encaps --pub kem.pub -o ciphertext.ct
+kylix decaps --key kem.sec -i ciphertext.ct
+
+# Without -o, encaps writes only the ciphertext to stdout (and the secret to --secret-file or stderr)
+kylix encaps --pub kem.pub --secret-file sender.secret
 ```
+
+### Secret handling
+
+- **Shared secrets never go to stdout**: `encaps` and `decaps` write the shared secret to `--secret-file <path>` if given, or otherwise to stderr as `Shared secret: <value>` (for `-f pem`, a `Shared secret:` line followed by the PEM block). Commands such as `kylix decaps ... > file` or `$(kylix decaps ...)` capture nothing for the shared secret; scripts must use `--secret-file`. If stderr is closed, the shared secret is not emitted and the exit code is still 0, so `--secret-file` is the only reliable sink.
+- **Owner-only atomic secret files**: `.sec` files from `keygen` and `--secret-file` outputs are created via a temporary file accessible only to the current user (mode `0600` on Unix; an explicit protected ACL granting access to the current user only on Windows) and renamed over the destination, with temporary files removed on failure. On Windows file systems without ACL support (FAT/exFAT, some network shares), `kylix` prints a warning and continues.
+- **Key-pair replacement**: `keygen` writes both files to temporary files first, then renames `.sec` and then `.pub`, so a failure before the first rename leaves an existing pair untouched. Overwriting an existing `.pub` preserves its Unix permission bits, and output paths that are directories are rejected up front. The two renames are not atomic as a pair: if renaming `.pub` fails after `.sec` succeeds, a new `.sec` sits next to the old `.pub`.
 
 ### Sign/Verify (ML-DSA, SLH-DSA)
 
 ```sh
-# Sign a file
-kylix sign --key mykey.sec -i document.txt -o document.sig
+# Create a file to sign
+echo "hello" > document.txt
 
-# Verify a signature
-kylix verify --pub mykey.pub -i document.txt -s document.sig
+# Sign and verify with ML-DSA
+kylix sign --key dsa.sec -i document.txt -o document.sig
+kylix verify --pub dsa.pub -i document.txt -s document.sig
+
+# SLH-DSA requires --algo to distinguish -s/-f variants
+kylix sign --key slh.sec --algo slh-dsa-shake-128f -i document.txt -o document.slh.sig
+kylix verify --pub slh.pub --algo slh-dsa-shake-128f -i document.txt -s document.slh.sig
 ```
 
 Signatures use the FIPS 204/205 pure signature interface with an empty context string, so signatures made with 0.5.3 and earlier must be re-created from the original files. Do not rely on an old signature that still verifies: one made over a file beginning with the bytes `00 00` verifies against the rest of that file, which is not the content that was signed.
@@ -144,20 +161,22 @@ kylix completions powershell >> $PROFILE
 - `base64` - Base64 encoding
 - `pem` - PEM format with algorithm-specific headers
 
-When `--format` is omitted, all inputs are auto-detected (PEM → hex → base64) and output defaults to hex. When `--format` is specified, it applies to all inputs and outputs, disabling auto-detection.
+When `--format` is omitted, all inputs are auto-detected (PEM -> hex -> base64) and output defaults to hex. When `--format` is specified, it applies to all inputs and outputs, disabling auto-detection. PEM input must carry the label the operation expects (kind and algorithm family); hex and base64 are identified by length.
 
 Use `--key-format` to read key files in a different format from other artifacts. This is useful when keys are stored in PEM but ciphertexts or signatures use hex or base64. `--key-format` overrides `--format` for key file decoding only.
 
 ```sh
-# Explicit format (all inputs must be base64, output is base64)
-kylix encaps --pub mykey.pub -o ciphertext.ct -f base64
+# Explicit format (all inputs and outputs are base64; shared secret written to --secret-file)
+kylix keygen -a ml-kem-768 -o kem64 -f base64
+kylix encaps --pub kem64.pub -o ct.b64 -f base64 --secret-file sender64.secret
 
-# No --format: auto-detect all inputs, hex output
-kylix decaps --key mykey.sec -i ciphertext.ct
+# No --format: auto-detect all inputs, hex output (shared secret printed to stderr)
+kylix decaps --key kem64.sec -i ct.b64
 
-# PEM keys with hex ciphertext (cross-format)
-kylix encaps --pub mykey.pub -o ct.hex --key-format pem -f hex
-kylix decaps --key mykey.sec -i ct.hex --key-format pem -f hex
+# PEM keys with hex ciphertext (cross-format; shared secret written to --secret-file)
+kylix keygen -a ml-kem-768 -o kempem -f pem
+kylix encaps --pub kempem.pub -o ct.hex --key-format pem -f hex --secret-file senderpem.secret
+kylix decaps --key kempem.sec -i ct.hex --key-format pem -f hex --secret-file receiverpem.secret
 ```
 
 ## License

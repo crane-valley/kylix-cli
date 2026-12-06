@@ -18,6 +18,14 @@ fn kylix() -> Command {
     Command::cargo_bin("kylix").unwrap()
 }
 
+fn shared_secret_from_stderr(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .find_map(|line| line.strip_prefix("Shared secret: "))
+        .expect("stderr should carry the labelled shared secret")
+        .to_string()
+}
+
 mod info_command {
     use super::*;
 
@@ -194,13 +202,7 @@ mod encaps_decaps_roundtrip {
             .assert()
             .success();
 
-        // Extract shared secret from encaps output
-        let encaps_stdout = String::from_utf8_lossy(&encaps_output.get_output().stdout);
-        let ss_encaps = encaps_stdout
-            .lines()
-            .find(|l| l.starts_with("Shared secret:"))
-            .map(|l| l.trim_start_matches("Shared secret:").trim())
-            .expect("Should have shared secret in output");
+        let ss_encaps = shared_secret_from_stderr(&encaps_output.get_output().stderr);
 
         // Decapsulate
         let decaps_output = kylix()
@@ -211,7 +213,7 @@ mod encaps_decaps_roundtrip {
             .assert()
             .success();
 
-        let ss_decaps = String::from_utf8_lossy(&decaps_output.get_output().stdout);
+        let ss_decaps = shared_secret_from_stderr(&decaps_output.get_output().stderr);
 
         // Both shared secrets should match
         assert_eq!(
@@ -241,12 +243,7 @@ mod encaps_decaps_roundtrip {
             .assert()
             .success();
 
-        let encaps_stdout = String::from_utf8_lossy(&encaps_output.get_output().stdout);
-        let ss_encaps = encaps_stdout
-            .lines()
-            .find(|l| l.starts_with("Shared secret:"))
-            .map(|l| l.trim_start_matches("Shared secret:").trim())
-            .expect("Should have shared secret in encaps output");
+        let ss_encaps = shared_secret_from_stderr(&encaps_output.get_output().stderr);
 
         let decaps_output = kylix()
             .args(["decaps", "--key"])
@@ -256,7 +253,7 @@ mod encaps_decaps_roundtrip {
             .assert()
             .success();
 
-        let ss_decaps = String::from_utf8_lossy(&decaps_output.get_output().stdout);
+        let ss_decaps = shared_secret_from_stderr(&decaps_output.get_output().stderr);
         assert_eq!(
             ss_encaps.trim(),
             ss_decaps.trim(),
@@ -286,12 +283,7 @@ mod encaps_decaps_roundtrip {
             .assert()
             .success();
 
-        let encaps_stdout = String::from_utf8_lossy(&encaps_output.get_output().stdout);
-        let ss_encaps = encaps_stdout
-            .lines()
-            .find(|l| l.starts_with("Shared secret:"))
-            .map(|l| l.trim_start_matches("Shared secret:").trim())
-            .expect("Should have shared secret in encaps output");
+        let ss_encaps = shared_secret_from_stderr(&encaps_output.get_output().stderr);
 
         // Decapsulate
         let decaps_output = kylix()
@@ -302,7 +294,7 @@ mod encaps_decaps_roundtrip {
             .assert()
             .success();
 
-        let ss_decaps = String::from_utf8_lossy(&decaps_output.get_output().stdout);
+        let ss_decaps = shared_secret_from_stderr(&decaps_output.get_output().stderr);
         assert_eq!(
             ss_encaps.trim(),
             ss_decaps.trim(),
@@ -1488,5 +1480,779 @@ mod decapsulation_key_check {
             .assert()
             .failure()
             .stderr(predicate::str::contains("Decapsulation failed"));
+    }
+}
+
+fn file_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+mod keygen_pair_atomicity {
+    use super::*;
+
+    #[test]
+    fn test_keygen_failure_keeps_existing_keys() {
+        let tmp = TempDir::new().unwrap();
+        let output = tmp.path().join("key");
+        let pub_path = tmp.path().join("key.pub");
+        let sec_path = tmp.path().join("key.sec");
+
+        let keygen = || {
+            let mut cmd = kylix();
+            cmd.args(["keygen", "-a", "ml-kem-768", "-o"])
+                .arg(output.to_str().unwrap());
+            cmd
+        };
+
+        keygen().assert().success();
+        let old_pub = fs::read(&pub_path).unwrap();
+        let old_sec = fs::read(&sec_path).unwrap();
+
+        fs::remove_file(&sec_path).unwrap();
+        fs::create_dir(&sec_path).unwrap();
+        keygen().assert().failure();
+        assert!(
+            fs::read(&pub_path).unwrap() == old_pub,
+            "Public key must not change when the secret key cannot be written"
+        );
+        assert_eq!(file_names(tmp.path()), ["key.pub", "key.sec"]);
+
+        fs::remove_dir(&sec_path).unwrap();
+        fs::write(&sec_path, &old_sec).unwrap();
+        fs::remove_file(&pub_path).unwrap();
+        fs::create_dir(&pub_path).unwrap();
+        keygen().assert().failure();
+        assert!(
+            fs::read(&sec_path).unwrap() == old_sec,
+            "Secret key must not change when the public key cannot be written"
+        );
+        assert_eq!(file_names(tmp.path()), ["key.pub", "key.sec"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_keygen_overwrite_keeps_public_key_mode_and_restricts_secret_key() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let pub_path = tmp.path().join("key.pub");
+        let sec_path = tmp.path().join("key.sec");
+        let keygen = || {
+            kylix()
+                .args(["keygen", "-a", "ml-kem-768", "-o"])
+                .arg(tmp.path().join("key"))
+                .assert()
+                .success();
+        };
+        let mode =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+        keygen();
+        let old_pub = fs::read(&pub_path).unwrap();
+        // No umask gives a new file an execute bit, so 0o750 can only come from the old file.
+        fs::set_permissions(&pub_path, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(&sec_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        keygen();
+
+        assert!(
+            fs::read(&pub_path).unwrap() != old_pub,
+            "Public key must have been replaced"
+        );
+        assert_eq!(mode(&pub_path), 0o750);
+        assert_eq!(mode(&sec_path), 0o600);
+    }
+}
+
+#[cfg(windows)]
+mod windows_secret_file_acl {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation, TokenUser,
+        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+    #[derive(Debug, PartialEq)]
+    struct FileSecurity {
+        owner_is_current_user: bool,
+        dacl_protected: bool,
+        ace_count: u16,
+        first_ace_type: u8,
+        first_ace_mask: u32,
+        first_ace_is_current_user: bool,
+    }
+
+    fn file_security(path: &Path) -> FileSecurity {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            let mut token: HANDLE = ptr::null_mut();
+            assert_ne!(
+                OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token),
+                0
+            );
+            let mut user_buf = [0u64; 16];
+            let mut returned = 0u32;
+            let got_user = GetTokenInformation(
+                token,
+                TokenUser,
+                user_buf.as_mut_ptr().cast(),
+                std::mem::size_of_val(&user_buf) as u32,
+                &mut returned,
+            );
+            CloseHandle(token);
+            assert_ne!(got_user, 0);
+            let user_sid = (*user_buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+
+            let mut owner = ptr::null_mut();
+            let mut dacl: *mut ACL = ptr::null_mut();
+            let mut descriptor = ptr::null_mut();
+            let status = GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                ptr::null_mut(),
+                &mut dacl,
+                ptr::null_mut(),
+                &mut descriptor,
+            );
+            assert_eq!(status, 0, "GetNamedSecurityInfoW failed for {:?}", path);
+            assert!(!dacl.is_null(), "{:?} has no DACL", path);
+
+            let mut control = 0u16;
+            let mut revision = 0u32;
+            assert_ne!(
+                GetSecurityDescriptorControl(descriptor, &mut control, &mut revision),
+                0
+            );
+
+            let mut ace = ptr::null_mut();
+            assert_ne!(GetAce(dacl, 0, &mut ace), 0);
+            let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+
+            let security = FileSecurity {
+                owner_is_current_user: EqualSid(owner, user_sid) != 0,
+                dacl_protected: control & SE_DACL_PROTECTED != 0,
+                ace_count: (*dacl).AceCount,
+                first_ace_type: (*ace).Header.AceType,
+                first_ace_mask: (*ace).Mask,
+                first_ace_is_current_user: EqualSid(
+                    ptr::addr_of_mut!((*ace).SidStart).cast(),
+                    user_sid,
+                ) != 0,
+            };
+            LocalFree(descriptor);
+            security
+        }
+    }
+
+    fn assert_owner_only(path: &Path) {
+        assert_eq!(
+            file_security(path),
+            FileSecurity {
+                owner_is_current_user: true,
+                dacl_protected: true,
+                ace_count: 1,
+                first_ace_type: ACCESS_ALLOWED_ACE_TYPE,
+                first_ace_mask: FILE_ALL_ACCESS,
+                first_ace_is_current_user: true,
+            },
+            "{:?} must be owned by and accessible to the current user only",
+            path
+        );
+    }
+
+    fn keygen_and_encaps(dir: &Path) {
+        kylix()
+            .args(["keygen", "-a", "ml-kem-768", "-o"])
+            .arg(dir.join("key").to_str().unwrap())
+            .assert()
+            .success();
+
+        kylix()
+            .args(["encaps", "--pub"])
+            .arg(dir.join("key.pub").to_str().unwrap())
+            .arg("-o")
+            .arg(dir.join("ct").to_str().unwrap())
+            .assert()
+            .success();
+    }
+
+    fn decaps_to_secret_file(dir: &Path) {
+        kylix()
+            .args(["decaps", "--key"])
+            .arg(dir.join("key.sec").to_str().unwrap())
+            .arg("-i")
+            .arg(dir.join("ct").to_str().unwrap())
+            .arg("--secret-file")
+            .arg(dir.join("ss").to_str().unwrap())
+            .assert()
+            .success();
+    }
+
+    #[test]
+    fn test_keygen_secret_key_is_owner_only() {
+        let tmp = TempDir::new().unwrap();
+
+        kylix()
+            .args(["keygen", "-a", "ml-kem-768", "-o"])
+            .arg(tmp.path().join("key").to_str().unwrap())
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("cannot be restricted").not());
+
+        assert_owner_only(&tmp.path().join("key.sec"));
+        assert_eq!(file_names(tmp.path()), ["key.pub", "key.sec"]);
+    }
+
+    #[test]
+    fn test_decaps_secret_file_is_owner_only() {
+        let tmp = TempDir::new().unwrap();
+        keygen_and_encaps(tmp.path());
+
+        decaps_to_secret_file(tmp.path());
+
+        assert_owner_only(&tmp.path().join("ss"));
+        assert_eq!(file_names(tmp.path()), ["ct", "key.pub", "key.sec", "ss"]);
+    }
+
+    #[test]
+    fn test_overwritten_secret_file_loses_inherited_dacl() {
+        let tmp = TempDir::new().unwrap();
+        keygen_and_encaps(tmp.path());
+        let ss_path = tmp.path().join("ss");
+        fs::write(&ss_path, "stale").unwrap();
+        assert!(
+            !file_security(&ss_path).dacl_protected,
+            "Precondition: a plain file in the temp directory inherits its DACL"
+        );
+
+        decaps_to_secret_file(tmp.path());
+
+        assert_owner_only(&ss_path);
+        assert_ne!(fs::read_to_string(&ss_path).unwrap(), "stale");
+        assert_eq!(file_names(tmp.path()), ["ct", "key.pub", "key.sec", "ss"]);
+    }
+}
+
+mod shared_secret_output {
+    use super::*;
+    use std::path::Path;
+
+    fn keygen(dir: &Path) {
+        kylix()
+            .args(["keygen", "-a", "ml-kem-768", "-o"])
+            .arg(dir.join("key"))
+            .assert()
+            .success();
+    }
+
+    #[test]
+    fn test_decaps_writes_shared_secret_to_stderr_only() {
+        let tmp = TempDir::new().unwrap();
+        keygen(tmp.path());
+        let ct_path = tmp.path().join("ct");
+        let ss_path = tmp.path().join("ss");
+        kylix()
+            .args(["encaps", "--pub"])
+            .arg(tmp.path().join("key.pub"))
+            .arg("-o")
+            .arg(&ct_path)
+            .arg("--secret-file")
+            .arg(&ss_path)
+            .assert()
+            .success();
+        let peer_secret = fs::read_to_string(&ss_path).unwrap();
+        assert_eq!(peer_secret.len(), 64);
+
+        let decaps = kylix()
+            .args(["decaps", "--key"])
+            .arg(tmp.path().join("key.sec"))
+            .arg("-i")
+            .arg(&ct_path)
+            .assert()
+            .success()
+            .stdout(predicate::str::is_empty());
+
+        assert_eq!(
+            shared_secret_from_stderr(&decaps.get_output().stderr),
+            peer_secret
+        );
+    }
+
+    #[test]
+    fn test_encaps_writes_shared_secret_to_stderr_only() {
+        let tmp = TempDir::new().unwrap();
+        keygen(tmp.path());
+        let ct_path = tmp.path().join("ct");
+        let ss_path = tmp.path().join("ss");
+
+        let encaps = kylix()
+            .args(["encaps", "--pub"])
+            .arg(tmp.path().join("key.pub"))
+            .arg("-o")
+            .arg(&ct_path)
+            .assert()
+            .success()
+            .stdout(predicate::str::is_empty());
+        let secret = shared_secret_from_stderr(&encaps.get_output().stderr);
+        kylix()
+            .args(["decaps", "--key"])
+            .arg(tmp.path().join("key.sec"))
+            .arg("-i")
+            .arg(&ct_path)
+            .arg("--secret-file")
+            .arg(&ss_path)
+            .assert()
+            .success();
+        assert_eq!(fs::read_to_string(&ss_path).unwrap(), secret);
+
+        let encaps = kylix()
+            .args(["encaps", "--pub"])
+            .arg(tmp.path().join("key.pub"))
+            .assert()
+            .success();
+        let secret = shared_secret_from_stderr(&encaps.get_output().stderr);
+        let ciphertext = String::from_utf8(encaps.get_output().stdout.clone()).unwrap();
+        assert_eq!(
+            ciphertext.trim_end().len(),
+            2 * 1088,
+            "stdout must carry the hex ciphertext and nothing else"
+        );
+        assert!(!ciphertext.contains(&secret));
+        kylix()
+            .args(["decaps", "--key"])
+            .arg(tmp.path().join("key.sec"))
+            .arg("--secret-file")
+            .arg(&ss_path)
+            .write_stdin(ciphertext)
+            .assert()
+            .success();
+        assert_eq!(fs::read_to_string(&ss_path).unwrap(), secret);
+    }
+
+    #[test]
+    fn test_pem_shared_secret_on_stderr_is_an_intact_block() {
+        let tmp = TempDir::new().unwrap();
+        keygen(tmp.path());
+        let ct_path = tmp.path().join("ct");
+        let ss_path = tmp.path().join("ss");
+        kylix()
+            .args(["encaps", "-f", "pem", "--key-format", "hex", "--pub"])
+            .arg(tmp.path().join("key.pub"))
+            .arg("-o")
+            .arg(&ct_path)
+            .arg("--secret-file")
+            .arg(&ss_path)
+            .assert()
+            .success();
+        let peer_secret = fs::read_to_string(&ss_path).unwrap();
+        assert!(peer_secret.starts_with("-----BEGIN SHARED SECRET-----\n"));
+
+        kylix()
+            .args(["decaps", "-f", "pem", "--key-format", "hex", "--key"])
+            .arg(tmp.path().join("key.sec"))
+            .arg("-i")
+            .arg(&ct_path)
+            .assert()
+            .success()
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(format!(
+                "Shared secret:\n{peer_secret}\n"
+            )));
+    }
+}
+
+mod pem_label_check {
+    use super::*;
+    use std::path::Path;
+
+    const DSA_PUBLIC: &[&str] = &["ML-DSA PUBLIC KEY", "SLH-DSA PUBLIC KEY"];
+    const DSA_SECRET: &[&str] = &["ML-DSA SECRET KEY", "SLH-DSA SECRET KEY"];
+
+    fn keygen_pem(dir: &Path, name: &str, algo: &str) {
+        kylix()
+            .args(["keygen", "-f", "pem", "-a", algo, "-o"])
+            .arg(dir.join(name))
+            .assert()
+            .success();
+    }
+
+    fn encaps_pem(dir: &Path) {
+        kylix()
+            .args(["encaps", "-f", "pem", "--pub"])
+            .arg(dir.join("kem.pub"))
+            .arg("-o")
+            .arg(dir.join("ct"))
+            .arg("--secret-file")
+            .arg(dir.join("ss"))
+            .assert()
+            .success();
+    }
+
+    fn sign(dir: &Path, key: &str, extra: &[&str]) -> Command {
+        let mut cmd = kylix();
+        cmd.arg("sign")
+            .args(extra)
+            .arg("--key")
+            .arg(dir.join(key))
+            .arg("-i")
+            .arg(dir.join("msg"))
+            .arg("-o")
+            .arg(dir.join("sig"));
+        cmd
+    }
+
+    fn verify(dir: &Path, key: &str, signature: &str) -> Command {
+        let mut cmd = kylix();
+        cmd.arg("verify")
+            .arg("--pub")
+            .arg(dir.join(key))
+            .arg("-i")
+            .arg(dir.join("msg"))
+            .arg("-s")
+            .arg(dir.join(signature));
+        cmd
+    }
+
+    fn decaps(dir: &Path, key: &str, ciphertext: &str) -> Command {
+        let mut cmd = kylix();
+        cmd.arg("decaps")
+            .arg("--key")
+            .arg(dir.join(key))
+            .arg("-i")
+            .arg(dir.join(ciphertext));
+        cmd
+    }
+
+    fn encaps(dir: &Path, key: &str) -> Command {
+        let mut cmd = kylix();
+        cmd.arg("encaps").arg("--pub").arg(dir.join(key));
+        cmd
+    }
+
+    fn assert_wrong_label(mut cmd: Command, expected: &[&str], found: &str) {
+        let output = cmd.assert().failure();
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+        let expected = expected
+            .iter()
+            .map(|label| format!("'{label}'"))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        let message = format!("expected {expected}, found '{found}'");
+        assert!(
+            stderr.contains(&message),
+            "stderr should contain \"{message}\", got: {stderr}"
+        );
+    }
+
+    fn relabel(dir: &Path, from: &str, to: &str, old: &str, new: &str) {
+        let pem = fs::read_to_string(dir.join(from)).unwrap();
+        assert!(pem.contains(old));
+        fs::write(dir.join(to), pem.replace(old, new)).unwrap();
+    }
+
+    #[test]
+    fn test_public_key_is_rejected_as_secret_key() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("msg"), b"message").unwrap();
+        keygen_pem(dir, "kem", "ml-kem-768");
+        keygen_pem(dir, "slh256", "slh-dsa-shake-256f");
+        encaps_pem(dir);
+
+        // A 64-byte SLH-DSA-256 public key has the size of an SLH-DSA-128 secret key.
+        assert_wrong_label(
+            sign(dir, "slh256.pub", &["--algo", "slh-dsa-shake-128f"]),
+            DSA_SECRET,
+            "SLH-DSA PUBLIC KEY",
+        );
+        assert!(!dir.join("sig").exists());
+        assert_wrong_label(
+            decaps(dir, "kem.pub", "ct"),
+            &["ML-KEM SECRET KEY"],
+            "ML-KEM PUBLIC KEY",
+        );
+    }
+
+    #[test]
+    fn test_secret_key_is_rejected_as_public_key() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("msg"), b"message").unwrap();
+        keygen_pem(dir, "kem", "ml-kem-768");
+        keygen_pem(dir, "dsa", "ml-dsa-44");
+        sign(dir, "dsa.sec", &["-f", "pem"]).assert().success();
+
+        assert_wrong_label(
+            encaps(dir, "kem.sec"),
+            &["ML-KEM PUBLIC KEY"],
+            "ML-KEM SECRET KEY",
+        );
+        assert_wrong_label(
+            verify(dir, "dsa.sec", "sig"),
+            DSA_PUBLIC,
+            "ML-DSA SECRET KEY",
+        );
+    }
+
+    #[test]
+    fn test_keys_ciphertexts_signatures_and_secrets_are_not_interchangeable() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("msg"), b"message").unwrap();
+        keygen_pem(dir, "kem", "ml-kem-768");
+        keygen_pem(dir, "dsa", "ml-dsa-44");
+        encaps_pem(dir);
+
+        assert_wrong_label(
+            decaps(dir, "ct", "ct"),
+            &["ML-KEM SECRET KEY"],
+            "ML-KEM CIPHERTEXT",
+        );
+        assert_wrong_label(
+            decaps(dir, "ss", "ct"),
+            &["ML-KEM SECRET KEY"],
+            "SHARED SECRET",
+        );
+        assert_wrong_label(
+            decaps(dir, "kem.sec", "kem.pub"),
+            &["ML-KEM CIPHERTEXT"],
+            "ML-KEM PUBLIC KEY",
+        );
+        assert_wrong_label(
+            verify(dir, "dsa.pub", "dsa.pub"),
+            &["ML-DSA SIGNATURE"],
+            "ML-DSA PUBLIC KEY",
+        );
+    }
+
+    #[test]
+    fn test_wrong_algorithm_family_is_rejected() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("msg"), b"message").unwrap();
+        keygen_pem(dir, "kem", "ml-kem-768");
+        keygen_pem(dir, "dsa", "ml-dsa-44");
+        encaps_pem(dir);
+        sign(dir, "dsa.sec", &["-f", "pem"]).assert().success();
+
+        assert_wrong_label(
+            verify(dir, "kem.pub", "sig"),
+            DSA_PUBLIC,
+            "ML-KEM PUBLIC KEY",
+        );
+        assert_wrong_label(sign(dir, "kem.sec", &[]), DSA_SECRET, "ML-KEM SECRET KEY");
+        assert_wrong_label(
+            decaps(dir, "dsa.sec", "ct"),
+            &["ML-KEM SECRET KEY"],
+            "ML-DSA SECRET KEY",
+        );
+
+        // Right size for ML-DSA-44, wrong family in the label: only detectable once the
+        // algorithm is known.
+        relabel(dir, "dsa.sec", "relabelled.sec", "ML-DSA", "SLH-DSA");
+        relabel(dir, "dsa.pub", "relabelled.pub", "ML-DSA", "SLH-DSA");
+        relabel(dir, "sig", "relabelled.sig", "ML-DSA", "SLH-DSA");
+        assert_wrong_label(
+            sign(dir, "relabelled.sec", &[]),
+            &["ML-DSA SECRET KEY"],
+            "SLH-DSA SECRET KEY",
+        );
+        assert_wrong_label(
+            verify(dir, "relabelled.pub", "sig"),
+            &["ML-DSA PUBLIC KEY"],
+            "SLH-DSA PUBLIC KEY",
+        );
+        assert_wrong_label(
+            verify(dir, "dsa.pub", "relabelled.sig"),
+            &["ML-DSA SIGNATURE"],
+            "SLH-DSA SIGNATURE",
+        );
+
+        let mut explicit = verify(dir, "dsa.pub", "relabelled.sig");
+        explicit.args(["-f", "pem"]);
+        assert_wrong_label(explicit, &["ML-DSA SIGNATURE"], "SLH-DSA SIGNATURE");
+    }
+
+    #[test]
+    fn test_reported_label_is_length_bounded() {
+        let tmp = TempDir::new().unwrap();
+        let label = "A".repeat(300);
+        fs::write(
+            tmp.path().join("key.pub"),
+            format!("-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n"),
+        )
+        .unwrap();
+
+        assert_wrong_label(
+            encaps(tmp.path(), "key.pub"),
+            &["ML-KEM PUBLIC KEY"],
+            &format!("{}...", "A".repeat(64)),
+        );
+    }
+
+    #[test]
+    fn test_slh_dsa_pem_roundtrip() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("msg"), b"message").unwrap();
+        keygen_pem(dir, "slh", "slh-dsa-shake-128f");
+
+        sign(
+            dir,
+            "slh.sec",
+            &["--algo", "slh-dsa-shake-128f", "-f", "pem"],
+        )
+        .assert()
+        .success();
+        assert!(fs::read_to_string(dir.join("sig"))
+            .unwrap()
+            .starts_with("-----BEGIN SLH-DSA SIGNATURE-----"));
+        verify(dir, "slh.pub", "sig")
+            .args(["--algo", "slh-dsa-shake-128f"])
+            .assert()
+            .success();
+        verify(dir, "slh.pub", "sig")
+            .args(["--algo", "slh-dsa-shake-128f", "-f", "pem"])
+            .assert()
+            .success();
+    }
+}
+
+mod format_confusion {
+    use super::*;
+
+    fn sign(dir: &std::path::Path, algo: &str, flag: &str) -> Command {
+        let mut cmd = kylix();
+        cmd.args(["sign", "--algo", algo, flag, "base64", "--key"])
+            .arg(dir.join("key.sec"))
+            .arg("-i")
+            .arg(dir.join("msg"))
+            .arg("-o")
+            .arg(dir.join("sig"));
+        cmd
+    }
+
+    #[test]
+    fn test_hex_looking_base64_key_is_accepted() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("msg"), b"message").unwrap();
+        // 96 zero bytes, the size of an SLH-DSA-192 secret key, are 128 'A's in base64.
+        fs::write(tmp.path().join("key.sec"), "A".repeat(128)).unwrap();
+
+        for flag in ["--key-format", "--format"] {
+            sign(tmp.path(), "slh-dsa-shake-192f", flag)
+                .assert()
+                .success();
+        }
+    }
+
+    #[test]
+    fn test_hex_key_with_explicit_base64_fails_with_hex_hint() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("msg"), b"message").unwrap();
+        kylix()
+            .args(["keygen", "-a", "slh-dsa-shake-128f", "-o"])
+            .arg(tmp.path().join("key"))
+            .assert()
+            .success();
+        kylix()
+            .args(["keygen", "-a", "ml-kem-768", "-o"])
+            .arg(tmp.path().join("kem"))
+            .assert()
+            .success();
+        let hex_hint = |size_error: &str, hint: &str| {
+            predicate::str::contains("looks like hex")
+                .and(predicate::str::contains(hint))
+                .and(predicate::str::contains(size_error))
+        };
+
+        for (flag, hint) in [
+            ("--key-format", "Pass --key-format hex"),
+            ("--format", "Pass --format hex"),
+        ] {
+            sign(tmp.path(), "slh-dsa-shake-128f", flag)
+                .assert()
+                .failure()
+                .stderr(hex_hint("Key size 96 bytes does not match algorithm", hint));
+        }
+        kylix()
+            .args(["encaps", "--key-format", "base64", "--pub"])
+            .arg(tmp.path().join("kem.pub"))
+            .assert()
+            .failure()
+            .stderr(hex_hint(
+                "Unknown public key size: 1776 bytes",
+                "Pass --key-format hex",
+            ));
+    }
+
+    #[test]
+    fn test_unknown_key_size_hints_at_format_flags() {
+        let tmp = TempDir::new().unwrap();
+        let key_path = tmp.path().join("key.pub");
+        fs::write(&key_path, "00".repeat(10)).unwrap();
+
+        kylix()
+            .args(["encaps", "--pub"])
+            .arg(&key_path)
+            .assert()
+            .failure()
+            .stderr(
+                predicate::str::contains("Unknown public key size: 10 bytes")
+                    .and(predicate::str::contains("--key-format")),
+            );
+    }
+}
+
+mod signature_algorithm_argument {
+    use super::*;
+
+    #[test]
+    fn test_sign_and_verify_reject_kem_algorithms_before_reading_files() {
+        let tmp = TempDir::new().unwrap();
+        let missing = tmp.path().join("missing");
+        let rejected = || {
+            predicate::str::contains("invalid value 'ml-kem-768'")
+                .and(predicate::str::contains("ml-dsa-65"))
+                .and(predicate::str::contains("slh-dsa-shake-128f"))
+        };
+
+        kylix()
+            .args(["sign", "--algo", "ml-kem-768", "--key"])
+            .arg(&missing)
+            .arg("-i")
+            .arg(&missing)
+            .arg("-o")
+            .arg(tmp.path().join("sig"))
+            .assert()
+            .failure()
+            .stderr(rejected());
+        kylix()
+            .args(["verify", "--algo", "ml-kem-768", "--pub"])
+            .arg(&missing)
+            .arg("-i")
+            .arg(&missing)
+            .arg("-s")
+            .arg(&missing)
+            .assert()
+            .failure()
+            .stderr(rejected());
     }
 }
