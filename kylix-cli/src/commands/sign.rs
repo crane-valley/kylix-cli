@@ -66,9 +66,9 @@ pub(crate) fn cmd_sign(
     }
 
     let sig_bytes: Vec<u8> = match algo {
-        Algorithm::MlDsa44 => dsa_sign!(ml_dsa::dsa44, ml_dsa::MlDsa44, sk_bytes, message),
-        Algorithm::MlDsa65 => dsa_sign!(ml_dsa::dsa65, ml_dsa::MlDsa65, sk_bytes, message),
-        Algorithm::MlDsa87 => dsa_sign!(ml_dsa::dsa87, ml_dsa::MlDsa87, sk_bytes, message),
+        Algorithm::MlDsa44 => dsa_sign!(ml_dsa::ml_dsa_44, ml_dsa::MlDsa44, sk_bytes, message),
+        Algorithm::MlDsa65 => dsa_sign!(ml_dsa::ml_dsa_65, ml_dsa::MlDsa65, sk_bytes, message),
+        Algorithm::MlDsa87 => dsa_sign!(ml_dsa::ml_dsa_87, ml_dsa::MlDsa87, sk_bytes, message),
         Algorithm::SlhDsaShake128s => {
             dsa_sign!(
                 slh_dsa::slh_dsa_shake_128s,

@@ -65,13 +65,31 @@ pub(crate) fn cmd_verify(
 
     let result = match algo {
         Algorithm::MlDsa44 => {
-            dsa_verify!(ml_dsa::dsa44, ml_dsa::MlDsa44, pk_bytes, sig_bytes, message)
+            dsa_verify!(
+                ml_dsa::ml_dsa_44,
+                ml_dsa::MlDsa44,
+                pk_bytes,
+                sig_bytes,
+                message
+            )
         }
         Algorithm::MlDsa65 => {
-            dsa_verify!(ml_dsa::dsa65, ml_dsa::MlDsa65, pk_bytes, sig_bytes, message)
+            dsa_verify!(
+                ml_dsa::ml_dsa_65,
+                ml_dsa::MlDsa65,
+                pk_bytes,
+                sig_bytes,
+                message
+            )
         }
         Algorithm::MlDsa87 => {
-            dsa_verify!(ml_dsa::dsa87, ml_dsa::MlDsa87, pk_bytes, sig_bytes, message)
+            dsa_verify!(
+                ml_dsa::ml_dsa_87,
+                ml_dsa::MlDsa87,
+                pk_bytes,
+                sig_bytes,
+                message
+            )
         }
         Algorithm::SlhDsaShake128s => {
             dsa_verify!(

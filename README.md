@@ -31,14 +31,17 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/crane-valley/kylix
 ### From Source
 
 ```sh
-cargo install --git https://github.com/crane-valley/kylix-cli kylix-cli
+cargo install --locked --git https://github.com/crane-valley/kylix-cli kylix-cli
 ```
 
 With benchmark feature:
 
 ```sh
-cargo install --git https://github.com/crane-valley/kylix-cli kylix-cli --features bench
+cargo install --locked --git https://github.com/crane-valley/kylix-cli kylix-cli --features bench
 ```
+
+> [!NOTE]
+> `kylix-cli` is not published on crates.io; a `kylix-cli` crate there does not come from this project. Release tags v0.5.0 through v0.5.3 of `kylix-cli` depended on `kylix-pqc` from crates.io, which has since been removed, so those tags no longer build from source.
 
 ## Usage
 
@@ -78,6 +81,8 @@ kylix sign --key mykey.sec -i document.txt -o document.sig
 # Verify a signature
 kylix verify --pub mykey.pub -i document.txt -s document.sig
 ```
+
+Signatures use the FIPS 204/205 pure signature interface with an empty context string, so signatures made with 0.5.3 and earlier must be re-created from the original files. Do not rely on an old signature that still verifies: one made over a file beginning with the bytes `00 00` verifies against the rest of that file, which is not the content that was signed.
 
 ### Algorithm Information
 
