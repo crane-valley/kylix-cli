@@ -1338,3 +1338,155 @@ mod key_format {
         );
     }
 }
+
+mod acvp_pure_signatures {
+    use super::*;
+
+    const ACVP_VECTORS: &str = include_str!("fixtures/acvp_pure_empty_context.json");
+
+    fn acvp_vector(mode: &str, parameter_set: &str) -> serde_json::Value {
+        let doc: serde_json::Value = serde_json::from_str(ACVP_VECTORS).unwrap();
+        doc["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["mode"] == mode && v["parameterSet"] == parameter_set)
+            .unwrap_or_else(|| panic!("no {mode} vector for {parameter_set}"))
+            .clone()
+    }
+
+    fn hex_field<'a>(vector: &'a serde_json::Value, name: &str) -> &'a str {
+        vector[name].as_str().unwrap()
+    }
+
+    fn test_verify_binds_empty_context(algo: &str, parameter_set: &str) {
+        let vector = acvp_vector("sigVer", parameter_set);
+        let message = hex::decode(hex_field(&vector, "message")).unwrap();
+        let prefixed_message = [&[0u8, 0u8][..], &message].concat();
+
+        let tmp = TempDir::new().unwrap();
+        let pub_path = tmp.path().join("key.pub");
+        let sig_path = tmp.path().join("signature");
+        let msg_path = tmp.path().join("message.bin");
+        let prefixed_msg_path = tmp.path().join("prefixed_message.bin");
+        fs::write(&pub_path, hex_field(&vector, "pk")).unwrap();
+        fs::write(&sig_path, hex_field(&vector, "signature")).unwrap();
+        fs::write(&msg_path, &message).unwrap();
+        fs::write(&prefixed_msg_path, &prefixed_message).unwrap();
+
+        kylix()
+            .args(["verify", "--algo", algo, "-f", "hex", "--pub"])
+            .arg(&pub_path)
+            .arg("-i")
+            .arg(&msg_path)
+            .arg("-s")
+            .arg(&sig_path)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Signature is valid"));
+
+        kylix()
+            .args(["verify", "--algo", algo, "-f", "hex", "--pub"])
+            .arg(&pub_path)
+            .arg("-i")
+            .arg(&prefixed_msg_path)
+            .arg("-s")
+            .arg(&sig_path)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Signature verification failed"));
+    }
+
+    #[test]
+    fn test_ml_dsa_65_verify_binds_empty_context() {
+        test_verify_binds_empty_context("ml-dsa-65", "ML-DSA-65");
+    }
+
+    #[test]
+    fn test_slh_dsa_shake_128s_verify_binds_empty_context() {
+        test_verify_binds_empty_context("slh-dsa-shake-128s", "SLH-DSA-SHAKE-128s");
+    }
+
+    #[test]
+    fn test_ml_dsa_44_sign_matches_deterministic_vector() {
+        let vector = acvp_vector("sigGen", "ML-DSA-44");
+
+        let tmp = TempDir::new().unwrap();
+        let sec_path = tmp.path().join("key.sec");
+        let msg_path = tmp.path().join("message.bin");
+        let sig_path = tmp.path().join("signature");
+        fs::write(&sec_path, hex_field(&vector, "sk")).unwrap();
+        fs::write(
+            &msg_path,
+            hex::decode(hex_field(&vector, "message")).unwrap(),
+        )
+        .unwrap();
+
+        kylix()
+            .args(["sign", "--algo", "ml-dsa-44", "-f", "hex", "--key"])
+            .arg(&sec_path)
+            .arg("-i")
+            .arg(&msg_path)
+            .arg("-o")
+            .arg(&sig_path)
+            .assert()
+            .success();
+
+        let signature = fs::read_to_string(&sig_path).unwrap();
+        assert!(
+            signature
+                .trim()
+                .eq_ignore_ascii_case(hex_field(&vector, "signature")),
+            "Signature should match the ACVP deterministic pure ML-DSA-44 signature"
+        );
+    }
+}
+
+mod decapsulation_key_check {
+    use super::*;
+
+    #[test]
+    fn test_decaps_rejects_mismatched_ek_hash() {
+        let tmp = TempDir::new().unwrap();
+        let key_path = tmp.path().join("key");
+        let sec_path = tmp.path().join("key.sec");
+        let ct_path = tmp.path().join("ciphertext");
+
+        kylix()
+            .args(["keygen", "-a", "ml-kem-768", "-f", "hex", "-o"])
+            .arg(&key_path)
+            .assert()
+            .success();
+
+        kylix()
+            .args(["encaps", "-f", "hex", "--pub"])
+            .arg(tmp.path().join("key.pub"))
+            .arg("-o")
+            .arg(&ct_path)
+            .assert()
+            .success();
+
+        kylix()
+            .args(["decaps", "-f", "hex", "--key"])
+            .arg(&sec_path)
+            .arg("-i")
+            .arg(&ct_path)
+            .assert()
+            .success();
+
+        // FIPS 203 dk = dk_pke || ek || H(ek) || z, where H(ek) and z are 32 bytes each.
+        let mut dk = hex::decode(fs::read_to_string(&sec_path).unwrap().trim()).unwrap();
+        let ek_hash_start = dk.len() - 64;
+        dk[ek_hash_start] ^= 0x01;
+        fs::write(&sec_path, hex::encode(&dk)).unwrap();
+
+        kylix()
+            .args(["decaps", "-f", "hex", "--key"])
+            .arg(&sec_path)
+            .arg("-i")
+            .arg(&ct_path)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Decapsulation failed"));
+    }
+}

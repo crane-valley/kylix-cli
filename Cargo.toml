@@ -11,8 +11,8 @@ license = "MIT"
 repository = "https://github.com/crane-valley/kylix-cli"
 
 [workspace.dependencies]
-# Pin the reviewed release because kylix-pqc is no longer distributed through crates.io.
-kylix-pqc = { git = "https://github.com/crane-valley/kylix", rev = "b0c7c1da71472fb8a43d6a370c4d713a3bc44d1f", version = "0.4.5" }
+# kylix-pqc is distributed as source only; pin a main revision because 0.5.0 has no tag yet.
+kylix-pqc = { git = "https://github.com/crane-valley/kylix", rev = "0bc9d97111699b52e0f90116b7a456d11c9c8c96", version = "0.5.0" }
 
 # Internal crates
 kylix-bench = { path = "kylix-bench", version = "0.5.3" }
