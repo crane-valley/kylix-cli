@@ -122,6 +122,8 @@ kylix verify --pub slh.pub --algo slh-dsa-shake-128f -i document.txt -s document
 
 Signatures use the FIPS 204/205 pure signature interface with an empty context string, so signatures made with 0.5.3 and earlier must be re-created from the original files. Do not rely on an old signature that still verifies: one made over a file beginning with the bytes `00 00` verifies against the rest of that file, which is not the content that was signed.
 
+For `sign` and `encaps`, use a separate output file. The CLI refuses to overwrite the signing key, input message, or encapsulation public key, including through hard links and symbolic links.
+
 ### Algorithm Information
 
 ```sh
@@ -131,7 +133,7 @@ kylix info
 ### Benchmarks (requires `bench` feature)
 
 ```sh
-# Run benchmarks for all algorithms
+# Run all ML-KEM and ML-DSA benchmarks (SLH-DSA requires --algo)
 kylix bench
 
 # Benchmark specific algorithm

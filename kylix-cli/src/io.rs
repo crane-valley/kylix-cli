@@ -463,6 +463,71 @@ pub(crate) fn shared_secret_sink(
     Ok(())
 }
 
+pub(crate) struct ArtifactOutput<'a> {
+    path: &'a Path,
+    inputs: Vec<(&'static str, same_file::Handle)>,
+}
+
+impl<'a> ArtifactOutput<'a> {
+    pub(crate) fn new(
+        path: &'a Path,
+        inputs: impl IntoIterator<Item = (&'static str, File)>,
+    ) -> Result<Self> {
+        let mut output = Self {
+            path,
+            inputs: Vec::new(),
+        };
+        for (flag, file) in inputs {
+            if file.metadata()?.is_file() {
+                output
+                    .inputs
+                    .push((flag, same_file::Handle::from_file(file)?));
+            }
+        }
+
+        // Catch mistakes before signing or staging a shared secret. A write-only
+        // destination may not be readable, so the final handle check is mandatory.
+        if path.is_file() {
+            if let Ok(existing) = same_file::Handle::from_path(path) {
+                output.check(&existing)?;
+            }
+        }
+        Ok(output)
+    }
+
+    fn check(&self, output: &same_file::Handle) -> Result<()> {
+        for (flag, input) in &self.inputs {
+            if output == input {
+                bail!(
+                    "--output and {flag} refer to the same file: {}",
+                    self.path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write(self, data: &[u8]) -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path)?;
+        if !file.metadata()?.is_file() {
+            return Ok(file.write_all(data)?);
+        }
+
+        // The path may have changed since preflight. Check and truncate the
+        // same open file so a replacement path cannot redirect the write.
+        let mut output = same_file::Handle::from_file(file)?;
+        self.check(&output)?;
+        let file = output.as_file_mut();
+        file.set_len(0)?;
+        file.write_all(data)?;
+        Ok(())
+    }
+}
+
 fn comparable_path(path: &Path) -> Result<PathBuf> {
     let Some(name) = path.file_name() else {
         bail!("Path does not contain a valid filename: {}", path.display());
@@ -1031,6 +1096,31 @@ mod tests {
             shared_secret_sink(Decaps, false, true, false),
             Err(NotATerminal::Stdout)
         );
+    }
+
+    #[test]
+    fn artifact_rechecks_the_open_output_before_truncating() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input");
+        let dest = dir.path().join("output");
+        fs::write(&input, b"original").unwrap();
+        let output =
+            ArtifactOutput::new(&dest, [("--input", File::open(&input).unwrap())]).unwrap();
+        fs::hard_link(&input, &dest).unwrap();
+
+        let err = output.write(b"replacement").unwrap_err();
+        assert!(err.to_string().contains("--output and --input"));
+        assert_eq!(fs::read(input).unwrap(), b"original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn artifact_allows_a_shared_null_device() {
+        let input = File::open("/dev/null").unwrap();
+        ArtifactOutput::new(Path::new("/dev/null"), [("--input", input)])
+            .unwrap()
+            .write(b"discarded")
+            .unwrap();
     }
 
     #[test]
