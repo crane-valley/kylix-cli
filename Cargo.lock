@@ -529,7 +529,7 @@ dependencies = [
 [[package]]
 name = "kylix-core"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=e09a17a262719fa4a18c903366bf8843024f3340#e09a17a262719fa4a18c903366bf8843024f3340"
+source = "git+https://github.com/crane-valley/kylix?rev=74415e027dd610ab1d088a37b764314b1d3b3bba#74415e027dd610ab1d088a37b764314b1d3b3bba"
 dependencies = [
  "keccak",
  "rand_core",
@@ -539,7 +539,7 @@ dependencies = [
 [[package]]
 name = "kylix-ml-dsa"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=e09a17a262719fa4a18c903366bf8843024f3340#e09a17a262719fa4a18c903366bf8843024f3340"
+source = "git+https://github.com/crane-valley/kylix?rev=74415e027dd610ab1d088a37b764314b1d3b3bba#74415e027dd610ab1d088a37b764314b1d3b3bba"
 dependencies = [
  "kylix-core",
  "rand_core",
@@ -551,7 +551,7 @@ dependencies = [
 [[package]]
 name = "kylix-ml-kem"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=e09a17a262719fa4a18c903366bf8843024f3340#e09a17a262719fa4a18c903366bf8843024f3340"
+source = "git+https://github.com/crane-valley/kylix?rev=74415e027dd610ab1d088a37b764314b1d3b3bba#74415e027dd610ab1d088a37b764314b1d3b3bba"
 dependencies = [
  "kylix-core",
  "rand_core",
@@ -564,7 +564,7 @@ dependencies = [
 [[package]]
 name = "kylix-pqc"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=e09a17a262719fa4a18c903366bf8843024f3340#e09a17a262719fa4a18c903366bf8843024f3340"
+source = "git+https://github.com/crane-valley/kylix?rev=74415e027dd610ab1d088a37b764314b1d3b3bba#74415e027dd610ab1d088a37b764314b1d3b3bba"
 dependencies = [
  "kylix-core",
  "kylix-ml-dsa",
@@ -575,7 +575,7 @@ dependencies = [
 [[package]]
 name = "kylix-slh-dsa"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=e09a17a262719fa4a18c903366bf8843024f3340#e09a17a262719fa4a18c903366bf8843024f3340"
+source = "git+https://github.com/crane-valley/kylix?rev=74415e027dd610ab1d088a37b764314b1d3b3bba#74415e027dd610ab1d088a37b764314b1d3b3bba"
 dependencies = [
  "kylix-core",
  "rand_core",
