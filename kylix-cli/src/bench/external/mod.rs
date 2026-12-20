@@ -29,7 +29,7 @@ pub(super) fn detect_external_tools(filter: Option<&Vec<CompareTool>>) -> Vec<Ex
     let mut tools = Vec::new();
 
     // Check if tool should be included based on filter
-    let should_include = |tool: CompareTool| -> bool { filter.map_or(true, |f| f.contains(&tool)) };
+    let should_include = |tool: CompareTool| -> bool { filter.is_none_or(|f| f.contains(&tool)) };
 
     // Detect liboqs speed_kem tool
     if should_include(CompareTool::Liboqs) {

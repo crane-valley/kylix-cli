@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`kylix bench` warm-up runs**: Warm-up runs are `min(10, iterations)`.
 - **`kylix bench` external-tool warnings**: Missing or unparseable external results, and algorithms an external tool cannot benchmark, now print a warning instead of silently omitting rows.
 - **`kylix bench` liboqs detection**: liboqs detection requires `speed_kem` in the tool's `--help` output.
+- **Minimum Rust version** (breaking): Building `kylix-cli` and `kylix-bench` now requires Rust 1.85 or later, up from 1.75.
 
 ### Added
 
