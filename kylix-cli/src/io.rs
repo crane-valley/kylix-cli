@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
-use rand::rngs::OsRng;
-use rand::TryRngCore;
+use rand::rngs::SysRng;
+use rand::TryRng;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 #[cfg(unix)]
@@ -645,7 +645,7 @@ struct TempFile {
 impl TempFile {
     fn create(dir: &Path, protection: Protection) -> io::Result<Self> {
         for _ in 0..TEMP_NAME_ATTEMPTS {
-            let suffix = OsRng.try_next_u64().map_err(io::Error::other)?;
+            let suffix = SysRng.try_next_u64().map_err(io::Error::other)?;
             // The name is independent of the destination name so that a destination close to
             // the file name length limit still gets a temp file.
             let path = dir.join(format!(".kylix-{suffix:016x}.tmp"));
