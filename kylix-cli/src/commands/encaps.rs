@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use kylix_pqc::ml_kem::{self, Kem};
-use std::fs;
+use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use crate::cli::{Algorithm, OutputFormat};
 use crate::io::{
     decode_input, encode_output, ensure_distinct_from_secret_file, shared_secret_sink,
-    write_secret_to_stderr, InputFormat, KemCommand, ReservedSecretFile,
+    write_secret_to_stderr, ArtifactOutput, InputFormat, KemCommand, ReservedSecretFile,
 };
 
 const PUBLIC_KEY_LABELS: [&str; 1] = [Algorithm::MlKem768.info().pub_label];
@@ -35,7 +35,8 @@ pub(crate) fn cmd_encaps(
         }
     }
 
-    let pk_data = fs::read_to_string(pubkey).context("Failed to read public key file")?;
+    let public_key = File::open(pubkey).context("Failed to read public key file")?;
+    let pk_data = io::read_to_string(&public_key).context("Failed to read public key file")?;
     let key = decode_input(
         &pk_data,
         "public key",
@@ -54,6 +55,9 @@ pub(crate) fn cmd_encaps(
         eprintln!("Public key size: {} bytes", pk_bytes.len());
     }
 
+    let ciphertext = output
+        .map(|path| ArtifactOutput::new(path, [("--pub", public_key)]))
+        .transpose()?;
     let reserved_secret = secret_file
         .map(|sf_path| ReservedSecretFile::create(sf_path))
         .transpose()?;
@@ -80,8 +84,10 @@ pub(crate) fn cmd_encaps(
         .map(|reserved| reserved.write(&ss_encoded))
         .transpose()?;
 
-    if let Some(out_path) = output {
-        fs::write(out_path, ct_encoded.as_bytes()).context("Failed to write ciphertext")?;
+    if let (Some(out_path), Some(ciphertext)) = (output, ciphertext) {
+        ciphertext
+            .write(ct_encoded.as_bytes())
+            .context("Failed to write ciphertext")?;
         // Aliases of the ciphertext file that only resolve once it exists (a symlink to a missing
         // target, a Windows trailing dot) pass the check made before the file was written.
         if let Some(sf_path) = secret_file {

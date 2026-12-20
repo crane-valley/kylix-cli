@@ -174,7 +174,7 @@ pub(crate) enum Commands {
     /// Run performance benchmarks
     #[cfg(feature = "bench")]
     Bench {
-        /// Algorithm to benchmark (defaults to all if not specified)
+        /// Algorithm to benchmark (default: all ML-KEM and ML-DSA variants). Select SLH-DSA explicitly.
         #[arg(short, long, value_enum)]
         algo: Option<Algorithm>,
 

@@ -598,6 +598,35 @@ mod bench_command {
     use super::*;
 
     #[test]
+    fn bench_defaults_to_ml_kem_and_ml_dsa() {
+        let output = kylix()
+            .args(["bench", "-i", "1", "--report", "json"])
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        let algorithms: std::collections::BTreeSet<_> = report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["algorithm"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            algorithms,
+            [
+                "ML-KEM-512",
+                "ML-KEM-768",
+                "ML-KEM-1024",
+                "ML-DSA-44",
+                "ML-DSA-65",
+                "ML-DSA-87"
+            ]
+            .into_iter()
+            .collect()
+        );
+    }
+
+    #[test]
     fn test_bench_single_algorithm() {
         kylix()
             .args(["bench", "-a", "ml-kem-768", "-i", "10"])
@@ -1981,7 +2010,7 @@ mod shared_secret_output {
     }
 }
 
-mod secret_file_path_guard {
+mod output_path_guard {
     use super::*;
     use std::path::{Path, PathBuf};
 
@@ -2003,6 +2032,103 @@ mod secret_file_path_guard {
             aliases.push(dir.join(name.to_uppercase()));
         }
         aliases
+    }
+
+    fn existing_aliases(dir: &Path, name: &str) -> Vec<PathBuf> {
+        let mut paths = aliases(dir, name);
+        paths.retain(|path| path.exists());
+        let hard_link = dir.join(format!("{name}.hard"));
+        fs::hard_link(dir.join(name), &hard_link).unwrap();
+        paths.push(hard_link);
+        #[cfg(unix)]
+        {
+            let symlink = dir.join(format!("{name}.sym"));
+            std::os::unix::fs::symlink(dir.join(name), &symlink).unwrap();
+            paths.push(symlink);
+        }
+        #[cfg(windows)]
+        {
+            let symlink = dir.join(format!("{name}.sym"));
+            match std::os::windows::fs::symlink_file(dir.join(name), &symlink) {
+                Ok(()) => paths.push(symlink),
+                // Creating symlinks requires Developer Mode or the corresponding privilege.
+                Err(err) if err.raw_os_error() == Some(1314) => {}
+                Err(err) => panic!("cannot create test symlink: {err}"),
+            }
+        }
+        paths
+    }
+
+    #[test]
+    fn sign_preserves_the_key_and_message_when_output_aliases_either() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        kylix()
+            .current_dir(dir)
+            .args(["keygen", "-a", "ml-dsa-44", "-o", "key"])
+            .assert()
+            .success();
+        fs::write(dir.join("message"), b"original").unwrap();
+        let key = fs::read(dir.join("key.sec")).unwrap();
+        for (name, flag) in [("key.sec", "--key"), ("message", "--input")] {
+            for alias in existing_aliases(dir, name) {
+                kylix()
+                    .current_dir(dir)
+                    .args(["sign", "--key", "key.sec", "-i", "message", "-o"])
+                    .arg(alias)
+                    .assert()
+                    .code(1)
+                    .stderr(predicate::str::contains(format!(
+                        "--output and {flag} refer to the same file"
+                    )));
+                assert!(fs::read(dir.join("key.sec")).unwrap() == key);
+                assert_eq!(fs::read(dir.join("message")).unwrap(), b"original");
+            }
+        }
+    }
+
+    #[test]
+    fn encaps_preserves_the_public_key_and_existing_secret_when_output_aliases_the_key() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        keygen(dir);
+        let key = fs::read(dir.join("key.pub")).unwrap();
+        fs::write(dir.join("ss"), b"original").unwrap();
+        for alias in existing_aliases(dir, "key.pub") {
+            kylix()
+                .current_dir(dir)
+                .args(["encaps", "--pub", "key.pub", "--secret-file", "ss", "-o"])
+                .arg(alias)
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains(
+                    "--output and --pub refer to the same file",
+                ));
+            assert_eq!(fs::read(dir.join("key.pub")).unwrap(), key);
+            assert_eq!(fs::read(dir.join("ss")).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn encaps_truncates_an_unrelated_existing_output() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        keygen(dir);
+        fs::write(dir.join("ct"), vec![b'x'; 4096]).unwrap();
+        kylix()
+            .current_dir(dir)
+            .args([
+                "encaps",
+                "--pub",
+                "key.pub",
+                "--secret-file",
+                "ss",
+                "-o",
+                "ct",
+            ])
+            .assert()
+            .success();
+        assert_eq!(fs::metadata(dir.join("ct")).unwrap().len(), 2 * 1088);
     }
 
     #[test]

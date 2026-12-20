@@ -1,30 +1,42 @@
 use anyhow::{bail, Context, Result};
 use kylix_pqc::ml_dsa::{self, Signer};
 use kylix_pqc::slh_dsa;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 use zeroize::Zeroizing;
 
 use crate::cli::{Algorithm, OutputFormat, KEY_ENCODING_HINT};
-use crate::io::{decode_input, encode_output, require_pem_label, InputFormat};
+use crate::io::{decode_input, encode_output, require_pem_label, ArtifactOutput, InputFormat};
 
 const SIGNING_KEY_LABELS: [&str; 2] = [
     Algorithm::MlDsa65.info().sec_label,
     Algorithm::SlhDsaShake128s.info().sec_label,
 ];
 
+fn input_capacity(file: &File) -> Result<usize> {
+    let len = file.metadata().map(|m| m.len()).unwrap_or_default();
+    Ok(usize::try_from(len)?.saturating_add(1))
+}
+
 /// Sign a file with ML-DSA or SLH-DSA
 pub(crate) fn cmd_sign(
-    key: &PathBuf,
-    input: &PathBuf,
-    output: &PathBuf,
+    key: &Path,
+    input: &Path,
+    output: &Path,
     key_format: Option<OutputFormat>,
     format: Option<OutputFormat>,
     explicit_algo: Option<Algorithm>,
     verbose: bool,
 ) -> Result<()> {
-    let sk_data =
-        Zeroizing::new(fs::read_to_string(key).context("Failed to read signing key file")?);
+    let mut key_file = File::open(key).context("Failed to read signing key file")?;
+    let mut sk_data = Zeroizing::new(String::new());
+    sk_data
+        .try_reserve(input_capacity(&key_file)?)
+        .context("Failed to reserve signing key buffer")?;
+    key_file
+        .read_to_string(&mut sk_data)
+        .context("Failed to read signing key file")?;
     let key = decode_input(
         &sk_data,
         "signing key",
@@ -66,7 +78,26 @@ pub(crate) fn cmd_sign(
         eprintln!("Signing key size: {} bytes", sk_bytes.len());
     }
 
-    let message = fs::read(input).context("Failed to read input file")?;
+    let mut input_file = File::open(input).context("Failed to read input file")?;
+    let signature = ArtifactOutput::new(
+        output,
+        [
+            ("--key", key_file),
+            (
+                "--input",
+                input_file
+                    .try_clone()
+                    .context("Failed to retain input file")?,
+            ),
+        ],
+    )?;
+    let mut message = Vec::new();
+    message
+        .try_reserve(input_capacity(&input_file)?)
+        .context("Failed to reserve message buffer")?;
+    input_file
+        .read_to_end(&mut message)
+        .context("Failed to read input file")?;
 
     if verbose {
         eprintln!("Message size: {} bytes", message.len());
@@ -129,7 +160,9 @@ pub(crate) fn cmd_sign(
     drop(sk_bytes); // zeroize signing key bytes immediately after signing
 
     let sig_encoded = encode_output(&sig_bytes, out_format, algo.output_label());
-    fs::write(output, sig_encoded.as_bytes()).context("Failed to write signature")?;
+    signature
+        .write(sig_encoded.as_bytes())
+        .context("Failed to write signature")?;
 
     if verbose {
         eprintln!("Signature size: {} bytes", sig_bytes.len());

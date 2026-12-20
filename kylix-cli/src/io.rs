@@ -463,6 +463,84 @@ pub(crate) fn shared_secret_sink(
     Ok(())
 }
 
+fn is_regular_file(file: &File) -> io::Result<bool> {
+    // Device and pipe handles on Windows need not support file metadata.
+    #[cfg(windows)]
+    {
+        let kind = winapi_util::file::typ(file)?;
+        if kind.is_char() || kind.is_pipe() {
+            return Ok(false);
+        }
+    }
+    Ok(file.metadata()?.is_file())
+}
+
+pub(crate) struct ArtifactOutput<'a> {
+    path: &'a Path,
+    inputs: Vec<(&'static str, same_file::Handle)>,
+}
+
+impl<'a> ArtifactOutput<'a> {
+    pub(crate) fn new(
+        path: &'a Path,
+        inputs: impl IntoIterator<Item = (&'static str, File)>,
+    ) -> Result<Self> {
+        let mut output = Self {
+            path,
+            inputs: Vec::new(),
+        };
+        for (flag, file) in inputs {
+            let inspect_error = || format!("Failed to inspect {flag} file");
+            if is_regular_file(&file).with_context(inspect_error)? {
+                let handle = same_file::Handle::from_file(file).with_context(inspect_error)?;
+                output.inputs.push((flag, handle));
+            }
+        }
+
+        // Catch mistakes before signing or staging a shared secret. A write-only
+        // destination may not be readable, so the final handle check is mandatory.
+        if path.is_file() {
+            if let Ok(existing) = same_file::Handle::from_path(path) {
+                output.check(&existing)?;
+            }
+        }
+        Ok(output)
+    }
+
+    fn check(&self, output: &same_file::Handle) -> Result<()> {
+        for (flag, input) in &self.inputs {
+            if output == input {
+                bail!(
+                    "--output and {flag} refer to the same file: {}",
+                    self.path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write(self, data: &[u8]) -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path)?;
+        if !is_regular_file(&file)? {
+            file.write_all(data)?;
+            return Ok(());
+        }
+
+        // The path may have changed since preflight. Check and truncate the
+        // same open file so a replacement path cannot redirect the write.
+        let mut output = same_file::Handle::from_file(file)?;
+        self.check(&output)?;
+        let file = output.as_file_mut();
+        file.set_len(0)?;
+        file.write_all(data)?;
+        Ok(())
+    }
+}
+
 fn comparable_path(path: &Path) -> Result<PathBuf> {
     let Some(name) = path.file_name() else {
         bail!("Path does not contain a valid filename: {}", path.display());
@@ -1031,6 +1109,32 @@ mod tests {
             shared_secret_sink(Decaps, false, true, false),
             Err(NotATerminal::Stdout)
         );
+    }
+
+    #[test]
+    fn artifact_rechecks_the_open_output_before_truncating() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input");
+        let dest = dir.path().join("output");
+        fs::write(&input, b"original").unwrap();
+        let output =
+            ArtifactOutput::new(&dest, [("--input", File::open(&input).unwrap())]).unwrap();
+        fs::hard_link(&input, &dest).unwrap();
+
+        let err = output.write(b"replacement").unwrap_err();
+        assert!(err.to_string().contains("--output and --input"));
+        assert_eq!(fs::read(input).unwrap(), b"original");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn artifact_allows_a_shared_null_device() {
+        let null = Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" });
+        let input = File::open(null).unwrap();
+        ArtifactOutput::new(null, [("--input", input)])
+            .unwrap()
+            .write(b"discarded")
+            .unwrap();
     }
 
     #[test]
