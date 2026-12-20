@@ -12,7 +12,7 @@ repository = "https://github.com/crane-valley/kylix-cli"
 
 [workspace.dependencies]
 # kylix-pqc is distributed as source only; pin a main revision because 0.5.0 has no tag yet.
-kylix-pqc = { git = "https://github.com/crane-valley/kylix", rev = "04fb5e1524a4bef2a1855ed44cbebb033cd97e2c", version = "0.5.0" }
+kylix-pqc = { git = "https://github.com/crane-valley/kylix", rev = "60cbb19b31ae6483156bed7d88f22375056c6024", version = "0.5.0" }
 
 # Internal crates
 kylix-bench = { path = "kylix-bench", version = "0.5.3" }
@@ -24,8 +24,8 @@ hex = "0.4"
 same-file = "1.0.6"
 base64 = "0.23"
 anyhow = "1.0"
-rand = "0.9"
-zeroize = { version = "1.8", features = ["derive"] }
+rand = "0.10"
+zeroize = { version = "1.9", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 winapi-util = "0.1.11"
@@ -52,6 +52,7 @@ kylix-ml-kem = { opt-level = 2 }
 kylix-ml-dsa = { opt-level = 2 }
 kylix-slh-dsa = { opt-level = 2 }
 sha3 = { opt-level = 2 }
+shake = { opt-level = 2 }
 keccak = { opt-level = 2 }
 
 [profile.test.package]
@@ -60,6 +61,7 @@ kylix-ml-kem = { opt-level = 2 }
 kylix-ml-dsa = { opt-level = 2 }
 kylix-slh-dsa = { opt-level = 2 }
 sha3 = { opt-level = 2 }
+shake = { opt-level = 2 }
 keccak = { opt-level = 2 }
 
 [profile.release]
