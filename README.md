@@ -54,6 +54,9 @@ gh attestation verify kylix-cli-installer.sh --repo crane-valley/kylix-cli \
 
 ### From Source
 
+Building the CLI with or without the `bench` feature requires Rust 1.85 or later.
+Use current stable Rust for workspace tests and Criterion benchmarks.
+
 ```sh
 cargo install --locked --git https://github.com/crane-valley/kylix-cli kylix-cli
 ```

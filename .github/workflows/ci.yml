@@ -23,6 +23,11 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: cargo check --workspace --all-features --locked
+      - name: Check source builds on Rust 1.85
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal --no-self-update
+          cargo +1.85.0 check --locked -p kylix-cli
+          cargo +1.85.0 check --locked --workspace --all-features
 
   test:
     name: Test
