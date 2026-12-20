@@ -33,6 +33,7 @@ kylix-bench = { workspace = true, optional = true }
 which = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]

@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use kylix_pqc::ml_dsa::{self, Signer};
 use kylix_pqc::slh_dsa;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -14,6 +14,11 @@ const SIGNING_KEY_LABELS: [&str; 2] = [
     Algorithm::SlhDsaShake128s.info().sec_label,
 ];
 
+fn input_capacity(file: &File) -> Result<usize> {
+    let len = file.metadata().map(|m| m.len()).unwrap_or_default();
+    Ok(usize::try_from(len)?.saturating_add(1))
+}
+
 /// Sign a file with ML-DSA or SLH-DSA
 pub(crate) fn cmd_sign(
     key: &Path,
@@ -24,9 +29,14 @@ pub(crate) fn cmd_sign(
     explicit_algo: Option<Algorithm>,
     verbose: bool,
 ) -> Result<()> {
-    let key_file = File::open(key).context("Failed to read signing key file")?;
-    let sk_data =
-        Zeroizing::new(io::read_to_string(&key_file).context("Failed to read signing key file")?);
+    let mut key_file = File::open(key).context("Failed to read signing key file")?;
+    let mut sk_data = Zeroizing::new(String::new());
+    sk_data
+        .try_reserve(input_capacity(&key_file)?)
+        .context("Failed to reserve signing key buffer")?;
+    key_file
+        .read_to_string(&mut sk_data)
+        .context("Failed to read signing key file")?;
     let key = decode_input(
         &sk_data,
         "signing key",
@@ -69,7 +79,22 @@ pub(crate) fn cmd_sign(
     }
 
     let mut input_file = File::open(input).context("Failed to read input file")?;
+    let signature = ArtifactOutput::new(
+        output,
+        [
+            ("--key", key_file),
+            (
+                "--input",
+                input_file
+                    .try_clone()
+                    .context("Failed to retain input file")?,
+            ),
+        ],
+    )?;
     let mut message = Vec::new();
+    message
+        .try_reserve(input_capacity(&input_file)?)
+        .context("Failed to reserve message buffer")?;
     input_file
         .read_to_end(&mut message)
         .context("Failed to read input file")?;
@@ -78,7 +103,6 @@ pub(crate) fn cmd_sign(
         eprintln!("Message size: {} bytes", message.len());
     }
 
-    let signature = ArtifactOutput::new(output, [("--key", key_file), ("--input", input_file)])?;
     let sig_bytes: Vec<u8> = match algo {
         Algorithm::MlDsa44 => dsa_sign!(ml_dsa::ml_dsa_44, ml_dsa::MlDsa44, sk_bytes, message),
         Algorithm::MlDsa65 => dsa_sign!(ml_dsa::ml_dsa_65, ml_dsa::MlDsa65, sk_bytes, message),

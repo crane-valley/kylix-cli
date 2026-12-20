@@ -463,6 +463,18 @@ pub(crate) fn shared_secret_sink(
     Ok(())
 }
 
+fn is_regular_file(file: &File) -> io::Result<bool> {
+    // Device and pipe handles on Windows need not support file metadata.
+    #[cfg(windows)]
+    {
+        let kind = winapi_util::file::typ(file)?;
+        if kind.is_char() || kind.is_pipe() {
+            return Ok(false);
+        }
+    }
+    Ok(file.metadata()?.is_file())
+}
+
 pub(crate) struct ArtifactOutput<'a> {
     path: &'a Path,
     inputs: Vec<(&'static str, same_file::Handle)>,
@@ -478,10 +490,10 @@ impl<'a> ArtifactOutput<'a> {
             inputs: Vec::new(),
         };
         for (flag, file) in inputs {
-            if file.metadata()?.is_file() {
-                output
-                    .inputs
-                    .push((flag, same_file::Handle::from_file(file)?));
+            let inspect_error = || format!("Failed to inspect {flag} file");
+            if is_regular_file(&file).with_context(inspect_error)? {
+                let handle = same_file::Handle::from_file(file).with_context(inspect_error)?;
+                output.inputs.push((flag, handle));
             }
         }
 
@@ -513,8 +525,9 @@ impl<'a> ArtifactOutput<'a> {
             .create(true)
             .truncate(false)
             .open(self.path)?;
-        if !file.metadata()?.is_file() {
-            return Ok(file.write_all(data)?);
+        if !is_regular_file(&file)? {
+            file.write_all(data)?;
+            return Ok(());
         }
 
         // The path may have changed since preflight. Check and truncate the
@@ -1113,11 +1126,12 @@ mod tests {
         assert_eq!(fs::read(input).unwrap(), b"original");
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn artifact_allows_a_shared_null_device() {
-        let input = File::open("/dev/null").unwrap();
-        ArtifactOutput::new(Path::new("/dev/null"), [("--input", input)])
+        let null = Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" });
+        let input = File::open(null).unwrap();
+        ArtifactOutput::new(null, [("--input", input)])
             .unwrap()
             .write(b"discarded")
             .unwrap();
