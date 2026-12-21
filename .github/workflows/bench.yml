@@ -208,6 +208,10 @@ jobs:
           CARGO_TERM_COLOR: never
         shell: bash
         run: |
+          # Runners with the same EPYC model can expose different SIMD features.
+          if [[ "$RUNNER_OS" == Linux ]] && command -v lscpu >/dev/null; then
+            LC_ALL=C lscpu | grep -E '^(Model name|Flags):' || true
+          fi
           cargo build --locked -p kylix-cli --features bench --release --quiet
           python3 -B .github/scripts/compare_external.py "${CARGO_TARGET_DIR:-target}/release/kylix" \
             | tee "$REPORT_FILE" "$GITHUB_STEP_SUMMARY"
