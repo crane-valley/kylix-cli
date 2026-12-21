@@ -529,7 +529,7 @@ dependencies = [
 [[package]]
 name = "kylix-core"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=d75f92a671b2a75a2b316f36418ee0682cb1122f#d75f92a671b2a75a2b316f36418ee0682cb1122f"
+source = "git+https://github.com/crane-valley/kylix?rev=4ca1a5d71397574c1d533465ef0a129b95b71865#4ca1a5d71397574c1d533465ef0a129b95b71865"
 dependencies = [
  "keccak",
  "rand_core",
@@ -539,7 +539,7 @@ dependencies = [
 [[package]]
 name = "kylix-ml-dsa"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=d75f92a671b2a75a2b316f36418ee0682cb1122f#d75f92a671b2a75a2b316f36418ee0682cb1122f"
+source = "git+https://github.com/crane-valley/kylix?rev=4ca1a5d71397574c1d533465ef0a129b95b71865#4ca1a5d71397574c1d533465ef0a129b95b71865"
 dependencies = [
  "kylix-core",
  "rand_core",
@@ -551,7 +551,7 @@ dependencies = [
 [[package]]
 name = "kylix-ml-kem"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=d75f92a671b2a75a2b316f36418ee0682cb1122f#d75f92a671b2a75a2b316f36418ee0682cb1122f"
+source = "git+https://github.com/crane-valley/kylix?rev=4ca1a5d71397574c1d533465ef0a129b95b71865#4ca1a5d71397574c1d533465ef0a129b95b71865"
 dependencies = [
  "kylix-core",
  "rand_core",
@@ -565,7 +565,7 @@ dependencies = [
 [[package]]
 name = "kylix-pqc"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=d75f92a671b2a75a2b316f36418ee0682cb1122f#d75f92a671b2a75a2b316f36418ee0682cb1122f"
+source = "git+https://github.com/crane-valley/kylix?rev=4ca1a5d71397574c1d533465ef0a129b95b71865#4ca1a5d71397574c1d533465ef0a129b95b71865"
 dependencies = [
  "kylix-core",
  "kylix-ml-dsa",
@@ -576,7 +576,7 @@ dependencies = [
 [[package]]
 name = "kylix-slh-dsa"
 version = "0.5.0"
-source = "git+https://github.com/crane-valley/kylix?rev=d75f92a671b2a75a2b316f36418ee0682cb1122f#d75f92a671b2a75a2b316f36418ee0682cb1122f"
+source = "git+https://github.com/crane-valley/kylix?rev=4ca1a5d71397574c1d533465ef0a129b95b71865#4ca1a5d71397574c1d533465ef0a129b95b71865"
 dependencies = [
  "kylix-core",
  "rand_core",
@@ -815,9 +815,9 @@ dependencies = [
 
 [[package]]
 name = "rustversion"
-version = "1.0.22"
+version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
+checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "same-file"
