@@ -151,6 +151,18 @@ kylix bench -a ml-kem-768 --compare --with openssl
 
 OpenSSL (3.5+) figures come from its own in-process `openssl speed` (which runs 1 second per operation regardless of `-i`), and liboqs figures come from its `speed_kem`/`speed_sig` tools. Each tool uses its own timing loop and inputs, so small differences are noise.
 
+#### Comparing ML-KEM-768 with liboqs in CI
+
+The **External Tools** jobs run five trials on each of Linux x86-64 and
+Apple Silicon. Each trial runs 30,000 Kylix iterations per operation and
+uses liboqs `speed_kem -d 3` for its own timed measurements. The table
+shows each library's median of the five mean times for each operation.
+Lower times are faster. Expand the trial table to check the spread.
+
+The job summary and same-repository PR comment include the runner's CPU
+model when available. The same report is in the `external-bench-<platform>`
+artifact for seven days.
+
 #### Comparing two CLI revisions in CI
 
 Open the **Benchmarks** run on a PR and read the **Compare** job summaries
