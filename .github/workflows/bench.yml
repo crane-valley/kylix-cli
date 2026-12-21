@@ -60,7 +60,6 @@ jobs:
     runs-on: ${{ matrix.platform == 'arm64-macos' && 'macos-latest' || matrix.platform == 'arm64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.full && 180 || inputs.pairs == '12' && 75 || 45 }}
     env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base }}
       # Compare the same base with and without this PR, even on a stale branch.
       CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.candidate }}
       PLATFORM: ${{ matrix.platform }}
@@ -70,23 +69,34 @@ jobs:
       arm64-macos: ${{ steps.compare.outputs.arm64-macos }}
       arm64-linux: ${{ steps.compare.outputs.arm64-linux }}
     steps:
-      - name: Require two exact revisions
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          fetch-depth: 2
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Resolve the two exact revisions
+        id: revisions
         shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # The PR metadata can still name an earlier base after main advances.
+            [[ "$(git -C tools rev-parse HEAD^2)" == "$PR_HEAD" ]]
+            BASE_SHA=$(git -C tools rev-parse HEAD^1)
+          fi
           for ref in BASE_SHA CANDIDATE_SHA; do
             if [[ ! "${!ref}" =~ ^[0-9a-f]{40}$ ]]; then
               echo "::error::$ref must be a full 40-character lowercase commit SHA"
               exit 1
             fi
           done
+          echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: tools
-          sparse-checkout: .github/scripts
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.BASE_SHA }}
+          ref: ${{ steps.revisions.outputs.base }}
           path: base
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,6 +108,7 @@ jobs:
       - name: Compare revisions on this runner
         id: compare
         env:
+          BASE_SHA: ${{ steps.revisions.outputs.base }}
           PAIRS: ${{ inputs.pairs || '4' }}
           FULL: ${{ inputs.full && 'true' || 'false' }}
           BENCH_FILTER: ${{ inputs.filter }}

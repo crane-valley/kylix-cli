@@ -154,11 +154,11 @@ OpenSSL (3.5+) figures come from its own in-process `openssl speed` (which runs 
 #### Comparing two CLI revisions in CI
 
 Open the **Benchmarks** run on a PR and read the **Compare** job summaries
-for Linux x86-64, Linux ARM64 and Apple Silicon. Each job builds the base
-commit and the GitHub test merge commit on the same runner, each with its
-own lockfile. It runs four pairs in alternating order, with 250 ms of
-warm-up, one second of measurement and
-20 samples per benchmark per run.
+for Linux x86-64, Linux ARM64 and Apple Silicon. Each job compares the
+GitHub test merge commit against its first parent, the exact base before
+applying the PR. Both revisions build on the same runner with their own
+lockfiles. Each job runs four pairs in alternating order, with 250 ms of
+warm-up, one second of measurement and 20 samples per benchmark per run.
 
 The change column is the median of `(candidate / base − 1) × 100` across
 pairs. Negative means faster. Check the range and faster-pair count before
