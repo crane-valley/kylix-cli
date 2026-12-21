@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Base commit (full CLI SHA)
+        description: Base commit (40-character kylix-cli commit SHA)
         required: true
         type: string
       candidate:
-        description: Candidate commit (full CLI SHA)
+        description: Candidate commit (40-character kylix-cli commit SHA)
         required: true
         type: string
       platform:
@@ -49,7 +49,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo bench --no-run --locked
-      - run: python3 -B -m unittest discover -s .github/scripts
+      - run: python3 -B -m unittest discover -b -s .github/scripts
 
   bench-compare:
     name: Compare (${{ matrix.platform }})
@@ -58,10 +58,11 @@ jobs:
       matrix:
         platform: ${{ inputs.platform && fromJSON(format('["{0}"]', inputs.platform)) || fromJSON('["x86_64-linux","arm64-macos","arm64-linux"]') }}
     runs-on: ${{ matrix.platform == 'arm64-macos' && 'macos-latest' || matrix.platform == 'arm64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: ${{ inputs.full && 150 || 45 }}
+    timeout-minutes: ${{ inputs.full && 180 || inputs.pairs == '12' && 75 || 45 }}
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base }}
-      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || inputs.candidate }}
+      # Compare the same base with and without this PR, even on a stale branch.
+      CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.candidate }}
       PLATFORM: ${{ matrix.platform }}
     # Each matrix leg sets only its own alert flag. No PR code runs with write access.
     outputs:
@@ -72,7 +73,12 @@ jobs:
       - name: Require two exact revisions
         shell: bash
         run: |
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          for ref in BASE_SHA CANDIDATE_SHA; do
+            if [[ ! "${!ref}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::$ref must be a full 40-character lowercase commit SHA"
+              exit 1
+            fi
+          done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: tools
@@ -123,11 +129,18 @@ jobs:
     steps:
       - name: Link to the same-runner results
         env:
+          LINUX: ${{ needs.bench-compare.outputs.x86_64-linux }}
+          ARM: ${{ needs.bench-compare.outputs.arm64-linux }}
+          MAC: ${{ needs.bench-compare.outputs.arm64-macos }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          platforms=()
+          if [[ "$LINUX" == true ]]; then platforms+=(x86_64-linux); fi
+          if [[ "$ARM" == true ]]; then platforms+=(arm64-linux); fi
+          if [[ "$MAC" == true ]]; then platforms+=(arm64-macos); fi
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --body "A benchmark took at least twice as long in the median paired comparison. [View results]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            --body "Median paired time increased by at least 100% on ${platforms[*]}. [View results]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
 
   external-tool-compare:
     if: github.event_name == 'pull_request'

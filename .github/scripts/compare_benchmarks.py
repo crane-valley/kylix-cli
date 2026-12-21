@@ -12,7 +12,7 @@ import tempfile
 REVISIONS = ("base", "candidate")
 BENCH = ["cargo", "bench", "--locked", "-p", "kylix-bench",
          "--bench", "ml_kem", "--bench", "ml_dsa", "--bench", "slh_dsa"]
-# Several short, interleaved runs keep PR time close to one default suite.
+# Limit per-case sampling for the four pairs on every PR.
 SHORT = ["--warm-up-time", "0.25", "--measurement-time", "1",
          "--sample-size", "20", "--nresamples", "10000"]
 RESULT = re.compile(r"test ([A-Za-z0-9][A-Za-z0-9_./-]*)\s+\.\.\. bench:\s+([\d,]+) ns/iter")
@@ -121,7 +121,8 @@ def main():
         options.append(pattern)
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         pairs = measure(Path(tmp), count, options)
-    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary, open("pairs.csv", "w", newline="") as raw:
+    path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+    with path.open("a", encoding="utf-8") as summary, open("pairs.csv", "w", newline="") as raw:
         mode = "Criterion defaults" if full else "short samples"
         print(f"### Same-runner comparison - {os.environ['PLATFORM']} - {mode}\n", file=summary)
         alert = report(pairs, summary, raw, *shas)

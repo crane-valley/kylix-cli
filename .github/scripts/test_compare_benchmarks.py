@@ -1,7 +1,9 @@
 from contextlib import redirect_stdout
 import csv
 from io import StringIO
+import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -63,3 +65,34 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("::warning::", log.getvalue())
         with self.assertRaisesRegex(ValueError, "No matching"):
             report({"x": 100}, {"y": 100})
+
+    @patch("compare_benchmarks.measure")
+    @patch("compare_benchmarks.subprocess.check_output")
+    def test_manual_comparison(self, git, measure):
+        git.side_effect = ["a", "b"]
+        measure.return_value = [
+            {"base": {"x": 10}, "candidate": {"x": 20}},
+            {"candidate": {"x": 40}, "base": {"x": 20}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = {"GITHUB_STEP_SUMMARY": "summary", "GITHUB_OUTPUT": "output"}
+            inputs = {"PAIRS": "2", "PLATFORM": "arm64-macos", "BASE_SHA": "a",
+                      "CANDIDATE_SHA": "b", "BENCH_FILTER": "^x$", "FULL": "true"}
+            env = dict(paths, RUNNER_TEMP=tmp, **inputs)
+            previous = Path.cwd()
+            try:
+                os.chdir(tmp)
+                with patch.dict(os.environ, env), redirect_stdout(StringIO()):
+                    bench.main()
+                self.assertEqual(measure.call_args.args[1:], (2, ["^x$"]))
+                self.assertEqual(Path("output").read_text().strip(), "arm64-macos=true")
+                self.assertIn("+100.0%", Path("summary").read_text(encoding="utf-8"))
+                self.assertEqual(len(Path("pairs.csv").read_text().splitlines()), 3)
+            finally:
+                os.chdir(previous)
+
+    @patch("compare_benchmarks.subprocess.check_output", return_value="wrong")
+    def test_reject_wrong_revision(self, git):
+        with patch.dict(os.environ, PAIRS="4", BASE_SHA="expected"):
+            with self.assertRaisesRegex(ValueError, "Unexpected base"):
+                bench.main()

@@ -154,25 +154,27 @@ OpenSSL (3.5+) figures come from its own in-process `openssl speed` (which runs 
 #### Comparing two CLI revisions in CI
 
 Open the **Benchmarks** run on a PR and read the **Compare** job summaries
-for Linux x86-64, Linux ARM64 and Apple Silicon. Each job builds the PR base
-and head from their own lockfiles on the same runner. It runs four pairs in
-alternating order, with 250 ms of warm-up, one second of measurement and
+for Linux x86-64, Linux ARM64 and Apple Silicon. Each job builds the base
+commit and the GitHub test merge commit on the same runner, each with its
+own lockfile. It runs four pairs in alternating order, with 250 ms of
+warm-up, one second of measurement and
 20 samples per benchmark per run.
 
 The change column is the median of `(candidate / base − 1) × 100` across
 pairs. Negative means faster. Check the range and faster-pair count before
 interpreting small differences. Added and removed benchmarks have no ratio.
 If the benchmark code changed, check that like-named cases still measure
-the same work. A median time of at least twice the base triggers a warning
-and a comment on same-repository PRs. This is advisory.
+the same work. A median paired increase of at least 100% triggers a
+warning and a comment on same-repository PRs. This is advisory.
 
 To repeat a comparison, go to **Actions → Benchmarks → Run workflow** on
-`main`. Enter two full commit SHAs from `kylix-cli` and choose a platform.
+`main`. Enter two full lowercase commit SHAs from `kylix-cli` and choose a platform.
 For example, to repeat the Apple Silicon comparison of ML-KEM-512 key
 generation and ML-KEM-1024 encapsulation, choose `arm64-macos`, set the
 filter to `^(ML-KEM-512/keygen|ML-KEM-1024/encaps)$`, select 12 pairs
 and enable full Criterion defaults. Leave the filter empty for the full
-suite. Each `bench-output-<platform>` artifact contains `pairs.csv` with
+suite. Full Criterion defaults across all cases and 12 pairs can take
+more than an hour. Each `bench-output-<platform>` artifact contains `pairs.csv` with
 the exact revisions, order and raw times in ns/iter for seven days.
 
 The **Benchmark Track** workflow on `main` still publishes historical
