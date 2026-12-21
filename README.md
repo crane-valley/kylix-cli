@@ -164,8 +164,12 @@ The count covers all nine comparisons and only credits strictly lower
 Kylix medians. Expand the trial table to check the spread.
 
 The job summary and same-repository PR comment include the runner's CPU
-model when available. The same report is in the `external-bench-<platform>`
-artifact for seven days.
+model when available. Each comment links to the workflow attempt that
+produced the report. Rerunning one platform posts only that platform's
+new result. If posting fails, rerun the affected **External Tools** job.
+Rerunning the comment job alone posts nothing.
+Reports remain available for seven days as
+`external-bench-<attempt>-<platform>` artifacts.
 
 #### Comparing two CLI revisions in CI
 

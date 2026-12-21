@@ -156,6 +156,8 @@ jobs:
   external-tool-compare:
     if: github.event_name == 'pull_request'
     name: External Tools (${{ matrix.platform }})
+    env:
+      REPORT_FILE: bench-result-${{ matrix.platform }}.md
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -208,13 +210,15 @@ jobs:
         run: |
           cargo build --locked -p kylix-cli --features bench --release --quiet
           python3 -B .github/scripts/compare_external.py "${CARGO_TARGET_DIR:-target}/release/kylix" \
-            | tee bench-result.md "$GITHUB_STEP_SUMMARY"
+            | tee "$REPORT_FILE" "$GITHUB_STEP_SUMMARY"
+          test -s "$REPORT_FILE"
 
       - name: Upload benchmark result
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: external-bench-${{ matrix.platform }}
-          path: bench-result.md
+          # A partial rerun shares its run ID with artifacts from earlier attempts.
+          name: external-bench-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: ${{ env.REPORT_FILE }}
           if-no-files-found: error
           retention-days: 7
 
@@ -230,7 +234,9 @@ jobs:
       - name: Download benchmark results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: external-bench-*
+          pattern: external-bench-${{ github.run_attempt }}-*
+          # Keep the same layout for one or both platforms.
+          merge-multiple: true
           path: ${{ runner.temp }}/external-bench
 
       - name: Post benchmark results to PR
@@ -239,13 +245,19 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           for platform in x86_64-linux arm64-macos; do
-            result="$RUNNER_TEMP/external-bench/external-bench-$platform/bench-result.md"
+            result="$RUNNER_TEMP/external-bench/bench-result-$platform.md"
             if [ ! -s "$result" ]; then
-              echo "::warning::no external benchmark result for $platform"
+              level=notice
+              if [[ -e "$result" || "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+                level=warning
+              fi
+              echo "::${level}::No report for $platform in attempt $GITHUB_RUN_ATTEMPT. Re-run External Tools ($platform) to post a fresh result."
               continue
             fi
             {
               echo "## External Tool Benchmark ($platform)"
+              echo ""
+              echo "[Run $GITHUB_RUN_NUMBER, attempt $GITHUB_RUN_ATTEMPT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)"
               echo ""
               cat "$result"
             } > "$RUNNER_TEMP/comment.md"
