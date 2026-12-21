@@ -1,4 +1,4 @@
-"""Compare ML-KEM-768 with liboqs on one GitHub Actions runner."""
+"""Compare all ML-KEM parameter sets with liboqs on one GitHub Actions runner."""
 
 import json
 import math
@@ -11,6 +11,7 @@ import sys
 
 TRIALS = 5
 ITERATIONS = 30_000
+ALGORITHMS = ("ML-KEM-512", "ML-KEM-768", "ML-KEM-1024")
 TOOLS = ("Kylix", "liboqs")
 OPERATIONS = ("keygen", "encaps", "decaps")
 
@@ -32,11 +33,11 @@ def cpu_model():
     return f"Model unavailable ({platform.machine()})"
 
 
-def parse(text):
+def parse(text, algorithm):
     times = {}
     for row in json.loads(text)["results"]:
         key = row["tool"], row["operation"]
-        if (row["algorithm"] != "ML-KEM-768" or key[0] not in TOOLS
+        if (row["algorithm"] != algorithm or key[0] not in TOOLS
                 or key[1] not in OPERATIONS or key in times):
             raise ValueError(f"Unexpected or duplicate measurement for {key}")
         value = row["mean_us"]
@@ -45,40 +46,55 @@ def parse(text):
         times[key] = value
     missing = [(t, op) for t in TOOLS for op in OPERATIONS if (t, op) not in times]
     if missing:
-        raise ValueError(f"Missing ML-KEM-768 measurements: {missing}")
+        raise ValueError(f"Missing {algorithm} measurements: {missing}")
     return times
 
 
 def measure(binary):
-    command = [binary, "bench", "--compare", "--with", "liboqs", "-a", "ml-kem-768",
-               "-i", str(ITERATIONS), "--report", "json"]
     trials = []
     for i in range(TRIALS):
-        print(f"ML-KEM-768 trial {i + 1}/{TRIALS}", file=sys.stderr, flush=True)
-        trials.append(parse(subprocess.check_output(command, text=True)))
+        trial = {}
+        for algorithm in ALGORITHMS:
+            print(f"{algorithm} trial {i + 1}/{TRIALS}", file=sys.stderr, flush=True)
+            command = [binary, "bench", "--compare", "--with", "liboqs", "-a",
+                       algorithm.lower(), "-i", str(ITERATIONS), "--report", "json"]
+            trial[algorithm] = parse(subprocess.check_output(command, text=True), algorithm)
+        trials.append(trial)
     return trials
 
 
 def report(trials, model):
-    if len(trials) != TRIALS:
+    if len(trials) != TRIALS or any(t.keys() != set(ALGORITHMS) for t in trials):
         raise ValueError(f"Expected {TRIALS} complete trials")
-    print("### ML-KEM-768\n")
+    medians = {
+        (algorithm, tool, op): median(t[algorithm][tool, op] for t in trials)
+        for algorithm in ALGORITHMS for tool in TOOLS for op in OPERATIONS
+    }
+    wins = sum(
+        medians[a, "Kylix", op] < medians[a, "liboqs", op]
+        for a in ALGORITHMS for op in OPERATIONS
+    )
+    print("### ML-KEM\n")
     print(f"**CPU** `{model}`\n")
+    print(f"Kylix had a lower median in **{wins}/{len(ALGORITHMS) * len(OPERATIONS)}** comparisons.\n")
     print(f"Median of {TRIALS} trial means in µs per operation. Lower is faster. "
           f"Each trial uses {ITERATIONS:,} Kylix iterations per operation "
-          "and liboqs `speed_kem -d 3`.\n")
-    print("| Library | keygen | encaps | decaps |")
-    print("|---|---:|---:|---:|")
-    for tool in TOOLS:
-        values = [median(t[tool, op] for t in trials) for op in OPERATIONS]
-        print(f"| {tool} | " + " | ".join(f"{v:.3f}" for v in values) + " |")
+          "and liboqs `speed_kem -d 3` for each parameter set.\n")
+    print("| Algorithm | Library | keygen | encaps | decaps |")
+    print("|---|---|---:|---:|---:|")
+    for algorithm in ALGORITHMS:
+        for tool in TOOLS:
+            cells = [f"{medians[algorithm, tool, op]:.3f}" for op in OPERATIONS]
+            print(f"| {algorithm} | {tool} | " + " | ".join(cells) + " |")
 
     print("\n<details>\n<summary>Trial means in µs (Kylix / liboqs)</summary>\n")
-    print("| Trial | keygen | encaps | decaps |")
-    print("|---:|---:|---:|---:|")
-    for i, trial in enumerate(trials, 1):
-        cells = [" / ".join(f"{trial[tool, op]:.3f}" for tool in TOOLS) for op in OPERATIONS]
-        print(f"| {i} | " + " | ".join(cells) + " |")
+    print("| Algorithm | Trial | keygen | encaps | decaps |")
+    print("|---|---:|---:|---:|---:|")
+    for algorithm in ALGORITHMS:
+        for i, trial in enumerate(trials, 1):
+            times = trial[algorithm]
+            cells = [" / ".join(f"{times[tool, op]:.3f}" for tool in TOOLS) for op in OPERATIONS]
+            print(f"| {algorithm} | {i} | " + " | ".join(cells) + " |")
     print("\n</details>")
 
 
