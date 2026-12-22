@@ -75,12 +75,16 @@ fn bench_kem_variant<K: Kem>(algo_name: &str, iterations: u64) -> Vec<BenchmarkR
 }
 
 /// Generic benchmark for DSA algorithms
-fn bench_dsa_variant<S: Signer>(
-    algo_name: &str,
-    iterations: u64,
-    message: &[u8],
-) -> Vec<BenchmarkResult> {
+fn bench_dsa_variant<S: Signer>(algo: Algorithm, iterations: u64) -> Vec<BenchmarkResult> {
+    let algo_name = algo.to_string();
+    let algo_name = algo_name.as_str();
     let mut results = Vec::new();
+    // Match the message length used by liboqs speed_sig for ML-DSA.
+    let message: &[u8] = if algo.is_slh_dsa() {
+        b"The quick brown fox jumps over the lazy dog"
+    } else {
+        &[0; 50]
+    };
 
     // KeyGen - RNG initialized outside the loop
     {
@@ -97,8 +101,15 @@ fn bench_dsa_variant<S: Signer>(
     {
         let mut setup_rng = rng();
         let (sk, _vk) = S::keygen(&mut setup_rng).unwrap();
+        let mut input = message.to_vec();
+        let mut counter = 0_u64;
         let times = run_benchmark(iterations, || {
-            S::sign(&sk, message).unwrap();
+            // Deterministic ML-DSA would repeat one rejection sequence for the entire trial.
+            if !algo.is_slh_dsa() {
+                counter += 1;
+                input[..8].copy_from_slice(&counter.to_le_bytes());
+            }
+            S::sign(&sk, &input).unwrap();
         });
         results.push(BenchmarkResult::new(algo_name, "sign", iterations, &times));
     }
@@ -122,32 +133,19 @@ fn bench_dsa_variant<S: Signer>(
 /// Run benchmarks for one algorithm
 pub(super) fn bench_algorithm(algo: Algorithm, iterations: u64) -> Vec<BenchmarkResult> {
     let algo_name = algo.to_string();
-    let message = b"The quick brown fox jumps over the lazy dog";
 
     match algo {
         Algorithm::MlKem512 => bench_kem_variant::<MlKem512>(&algo_name, iterations),
         Algorithm::MlKem768 => bench_kem_variant::<MlKem768>(&algo_name, iterations),
         Algorithm::MlKem1024 => bench_kem_variant::<MlKem1024>(&algo_name, iterations),
-        Algorithm::MlDsa44 => bench_dsa_variant::<MlDsa44>(&algo_name, iterations, message),
-        Algorithm::MlDsa65 => bench_dsa_variant::<MlDsa65>(&algo_name, iterations, message),
-        Algorithm::MlDsa87 => bench_dsa_variant::<MlDsa87>(&algo_name, iterations, message),
-        Algorithm::SlhDsaShake128s => {
-            bench_dsa_variant::<SlhDsaShake128s>(&algo_name, iterations, message)
-        }
-        Algorithm::SlhDsaShake128f => {
-            bench_dsa_variant::<SlhDsaShake128f>(&algo_name, iterations, message)
-        }
-        Algorithm::SlhDsaShake192s => {
-            bench_dsa_variant::<SlhDsaShake192s>(&algo_name, iterations, message)
-        }
-        Algorithm::SlhDsaShake192f => {
-            bench_dsa_variant::<SlhDsaShake192f>(&algo_name, iterations, message)
-        }
-        Algorithm::SlhDsaShake256s => {
-            bench_dsa_variant::<SlhDsaShake256s>(&algo_name, iterations, message)
-        }
-        Algorithm::SlhDsaShake256f => {
-            bench_dsa_variant::<SlhDsaShake256f>(&algo_name, iterations, message)
-        }
+        Algorithm::MlDsa44 => bench_dsa_variant::<MlDsa44>(algo, iterations),
+        Algorithm::MlDsa65 => bench_dsa_variant::<MlDsa65>(algo, iterations),
+        Algorithm::MlDsa87 => bench_dsa_variant::<MlDsa87>(algo, iterations),
+        Algorithm::SlhDsaShake128s => bench_dsa_variant::<SlhDsaShake128s>(algo, iterations),
+        Algorithm::SlhDsaShake128f => bench_dsa_variant::<SlhDsaShake128f>(algo, iterations),
+        Algorithm::SlhDsaShake192s => bench_dsa_variant::<SlhDsaShake192s>(algo, iterations),
+        Algorithm::SlhDsaShake192f => bench_dsa_variant::<SlhDsaShake192f>(algo, iterations),
+        Algorithm::SlhDsaShake256s => bench_dsa_variant::<SlhDsaShake256s>(algo, iterations),
+        Algorithm::SlhDsaShake256f => bench_dsa_variant::<SlhDsaShake256f>(algo, iterations),
     }
 }
