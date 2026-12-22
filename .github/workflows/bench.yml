@@ -195,12 +195,13 @@ jobs:
           git checkout FETCH_HEAD
           mkdir build && cd build
           cmake -GNinja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DOQS_BUILD_ONLY_LIB=OFF ..
-          ninja
+          ninja speed_kem speed_sig
 
       - name: Verify liboqs build
         run: |
-          test -x /tmp/liboqs/build/tests/speed_kem || { echo "Error: speed_kem not found"; exit 1; }
-          echo "liboqs speed_kem found at /tmp/liboqs/build/tests/speed_kem"
+          for tool in speed_kem speed_sig; do
+            test -x "/tmp/liboqs/build/tests/$tool" || { echo "Error: $tool not found"; exit 1; }
+          done
 
       - name: Run external tool comparison
         env:

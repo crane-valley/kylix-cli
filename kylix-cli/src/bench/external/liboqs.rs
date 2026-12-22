@@ -4,32 +4,11 @@ use std::process::Command;
 
 use super::{warn_if_incomplete, ExternalBenchResult, ExternalTool};
 
-// liboqs benchmark duration estimation constants
-//
-// These are assumed operations-per-second figures used only to convert a chosen
-// iteration count into an *approximate* benchmark duration for liboqs KEM/SIG
-// operations. They are intentionally coarse, order-of-magnitude estimates.
-//
-// Basis for the values:
-// - On typical commodity x86_64 CPUs (e.g., recent laptop/desktop cores) with
-//   reasonably optimized builds, liboqs KEM operations often reach on the order
-//   of 10^4 operations per second.
-// - Signature operations are generally more expensive than KEMs and, in practice,
-//   often fall closer to the 10^3 operations-per-second range.
-//
-// The 10x difference between KEM and SIG here reflects this typical throughput
-// gap observed in liboqs micro-benchmarks across a variety of algorithms. It is
-// *not* a strict bound: depending on the specific scheme, CPU, and compiler
-// flags, the actual ratio can be smaller or larger.
-//
-// Expected variance:
-// - Real performance can vary by at least a small constant factor (e.g., 2–10x)
-//   in either direction due to hardware differences, turbo behavior, thermal
-//   limits, choice of algorithm/parameter set, and build configuration.
-// - These constants should therefore be treated as rough defaults for user-facing
-//   time estimation, not as precise measurements and not for security decisions.
-const LIBOQS_KEM_OPS_PER_SEC: u64 = 10000;
-const LIBOQS_SIG_OPS_PER_SEC: u64 = 1000;
+// Both liboqs tools take seconds per operation. Give each the same time
+// budget, including three seconds for the CI comparison at 30,000 iterations.
+fn duration_seconds(iterations: u64) -> u64 {
+    (iterations / 10_000).max(1)
+}
 
 /// Detect liboqs speed_kem/speed_sig tools
 pub(super) fn detect_liboqs() -> Option<ExternalTool> {
@@ -131,8 +110,7 @@ pub(super) fn run_liboqs_kem_benchmark(
         _ => bail!("{} is not covered by the liboqs comparison", algo),
     };
 
-    // Convert iterations to approximate duration (min 1s)
-    let duration = std::cmp::max(1, iterations / LIBOQS_KEM_OPS_PER_SEC);
+    let duration = duration_seconds(iterations);
 
     // Run speed_kem with the algorithm (liboqs syntax: speed_kem [-d duration] <algorithm>)
     let output = Command::new(&tool.path)
@@ -180,8 +158,7 @@ pub(super) fn run_liboqs_sig_benchmark(
 
     let sig_path = find_speed_sig(&tool.path, || which::which("speed_sig").ok())?;
 
-    // Convert iterations to approximate duration (min 1s)
-    let duration = std::cmp::max(1, iterations / LIBOQS_SIG_OPS_PER_SEC);
+    let duration = duration_seconds(iterations);
 
     // Run speed_sig with the algorithm (liboqs syntax: speed_sig [-d duration] <algorithm>)
     let output = Command::new(&sig_path)
@@ -243,27 +220,19 @@ fn parse_liboqs_output(
     // decaps                               |      15217 |          3.000 |         197.148 |    400.151 | ...
 
     for line in output.lines() {
-        let line = line.trim();
-
-        // Parse keygen/encaps/decaps/sign/verify lines
-        for op in ["keygen", "encaps", "decaps", "sign", "verify"] {
-            // Check if line starts with the operation name (no colon in new format)
-            if line.starts_with(op) && line.contains('|') {
-                // Split by pipe and extract mean time (4th column, index 3)
-                let parts: Vec<&str> = line.split('|').collect();
-                if parts.len() >= 4 {
-                    // Mean time is in the 4th column (index 3)
-                    if let Ok(mean_us) = parts[3].trim().parse::<f64>() {
-                        results.push(ExternalBenchResult {
-                            tool_name: tool_name.to_string(),
-                            algorithm: algo.to_string(),
-                            operation: op.to_string(),
-                            mean_us,
-                        });
-                        break; // Found this operation, move to next line
-                    }
-                }
-            }
+        let mut columns = line.split('|').map(str::trim);
+        let operation = match columns.next() {
+            Some("keypair") => "keygen", // speed_sig uses a different label than speed_kem.
+            Some(op @ ("keygen" | "encaps" | "decaps" | "sign" | "verify")) => op,
+            _ => continue,
+        };
+        if let Some(mean_us) = columns.nth(2).and_then(|mean| mean.parse().ok()) {
+            results.push(ExternalBenchResult {
+                tool_name: tool_name.to_string(),
+                algorithm: algo.to_string(),
+                operation: operation.to_string(),
+                mean_us,
+            });
         }
     }
 
@@ -273,6 +242,21 @@ fn parse_liboqs_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liboqs_time_budget_matches_ci() {
+        assert_eq!(duration_seconds(1), 1);
+        assert_eq!(duration_seconds(30_000), 3);
+    }
+
+    #[test]
+    fn parses_speed_sig_keypair_as_keygen() {
+        let output = "  keypair | 100 | 3.0 | 30.125 | 0.2\nsignature bytes | 1 | 2 | 3";
+        let results = parse_liboqs_output(output, "liboqs", "ML-DSA-44").unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].operation, "keygen");
+        assert_eq!(results[0].mean_us, 30.125);
+    }
 
     #[test]
     fn find_speed_sig_reports_a_missing_executable() {

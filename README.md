@@ -151,17 +151,24 @@ kylix bench -a ml-kem-768 --compare --with openssl
 
 OpenSSL (3.5+) figures come from its own in-process `openssl speed` (which runs 1 second per operation regardless of `-i`), and liboqs figures come from its `speed_kem`/`speed_sig` tools. Each tool uses its own timing loop and inputs, so small differences are noise.
 
-#### Comparing ML-KEM with liboqs in CI
+#### Comparing ML-KEM and ML-DSA with liboqs in CI
 
 The **External Tools** jobs run five trials on each of Linux x86-64 and
-Apple Silicon. Each trial compares ML-KEM-512, ML-KEM-768 and ML-KEM-1024
-on the same runner. For each parameter set, Kylix runs 30,000 iterations
-per operation and liboqs uses `speed_kem -d 3`.
+Apple Silicon. Each trial compares both families on the same runner.
 
-The table shows the median of five mean times for each library, parameter
-set and operation (key generation, encapsulation and decapsulation).
-The count covers all nine comparisons and only credits strictly lower
-Kylix medians. Expand the trial table to check the spread.
+| Parameter sets | Operations | liboqs command per set |
+|---|---|---|
+| ML-KEM-512, ML-KEM-768, ML-KEM-1024 | keygen, encaps, decaps | `speed_kem -d 3` |
+| ML-DSA-44, ML-DSA-65, ML-DSA-87 | keygen, sign, verify | `speed_sig -d 3` |
+
+Kylix runs 30,000 iterations per operation per trial. Both ML-DSA tools
+use 50-byte messages. Kylix varies the message for each deterministic
+signature so a trial samples different signing costs. liboqs uses its own
+signing loop with a fixed message.
+
+Each table shows the median of five mean times per library and operation.
+Each family has nine comparisons. Only strictly lower Kylix medians count
+as wins. Expand the trial tables to check the spread.
 
 The job summary and same-repository PR comment include the runner's CPU
 model when available. Each comment links to the workflow attempt that
