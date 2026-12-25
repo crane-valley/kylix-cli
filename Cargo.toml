@@ -12,7 +12,7 @@ repository = "https://github.com/crane-valley/kylix-cli"
 
 [workspace.dependencies]
 # kylix-pqc is distributed as source only; pin a main revision because 0.5.0 has no tag yet.
-kylix-pqc = { git = "https://github.com/crane-valley/kylix", rev = "f81a831b38deaa2480f5f49a0025dcc17bb63e02", version = "0.5.0" }
+kylix-pqc = { git = "https://github.com/crane-valley/kylix", rev = "73320f33b261d5079a1431d2019b6499ab95105f", version = "0.5.0" }
 
 # Internal crates
 kylix-bench = { path = "kylix-bench", version = "0.5.3" }
