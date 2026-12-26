@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use rand::rngs::SysRng;
 use rand::TryRng;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,31 @@ const PEM_BYTES_PER_LINE: usize = PEM_LINE_WIDTH / 4 * 3;
 const PEM_BEGIN: &str = "-----BEGIN ";
 const PEM_END: &str = "-----END ";
 const PEM_DASHES: &str = "-----";
+
+const MESSAGE_CHUNK_SIZE: usize = 64 * 1024;
+
+/// Feed a message to the caller until EOF. Only a successful return permits
+/// the caller to finalize the signature operation.
+pub(crate) fn stream_message(
+    mut reader: impl Read,
+    mut update: impl FnMut(&[u8]),
+) -> io::Result<u64> {
+    let mut buffer = Zeroizing::new(vec![0u8; MESSAGE_CHUNK_SIZE]);
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Ok(total),
+            Ok(n) => {
+                total = total
+                    .checked_add(n as u64)
+                    .ok_or_else(|| io::Error::other("Input too long"))?;
+                update(&buffer[..n]);
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+}
 
 /// Encode bytes to the specified format.
 pub(crate) fn encode_output(data: &[u8], format: OutputFormat, label: &str) -> Zeroizing<String> {
@@ -815,6 +840,46 @@ pub(crate) fn write_secret_file(path: &Path, content: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_message_bounds_reads_and_preserves_the_last_partial_chunk() {
+        let input: Vec<u8> = (0..2 * MESSAGE_CHUNK_SIZE + 1)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let mut chunks = Vec::new();
+        let mut received = Vec::new();
+        let count = stream_message(input.as_slice(), |chunk| {
+            chunks.push(chunk.len());
+            received.extend_from_slice(chunk);
+        })
+        .unwrap();
+        assert_eq!(chunks, [MESSAGE_CHUNK_SIZE, MESSAGE_CHUNK_SIZE, 1]);
+        assert_eq!(received, input);
+        assert_eq!(count, input.len() as u64);
+    }
+
+    #[test]
+    fn stream_message_retries_interruptions_and_propagates_late_errors() {
+        struct PartialReader(usize);
+        impl Read for PartialReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 | 3 => {
+                        out[0] = self.0 as u8;
+                        Ok(1)
+                    }
+                    2 => Err(io::ErrorKind::Interrupted.into()),
+                    _ => Err(io::ErrorKind::InvalidData.into()),
+                }
+            }
+        }
+        let mut received = Vec::new();
+        let err = stream_message(PartialReader(0), |chunk| received.extend_from_slice(chunk))
+            .unwrap_err();
+        assert_eq!(received, [1, 3]);
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
 
     const SAMPLE_BYTES: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x23];
     const SAMPLE_HEX: &str = "deadbeef0123";

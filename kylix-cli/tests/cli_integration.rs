@@ -315,6 +315,7 @@ mod encaps_decaps_roundtrip {
 
 mod sign_verify_roundtrip {
     use super::*;
+    use kylix_pqc::ml_dsa::{MlDsa44, MlDsa65, Signer};
 
     /// Helper function to test ML-DSA roundtrip for any variant
     fn test_ml_dsa_roundtrip(algo: &str, message: &[u8]) {
@@ -325,6 +326,7 @@ mod sign_verify_roundtrip {
 
         // Create test message
         fs::write(&msg_path, message).unwrap();
+        let message_size = format!("Message size: {} bytes", message.len());
 
         // Generate keys
         kylix()
@@ -335,7 +337,7 @@ mod sign_verify_roundtrip {
 
         // Sign
         kylix()
-            .args(["sign", "--key"])
+            .args(["--verbose", "sign", "--key"])
             .arg(tmp.path().join("key.sec").to_str().unwrap())
             .arg("-i")
             .arg(msg_path.to_str().unwrap())
@@ -343,11 +345,12 @@ mod sign_verify_roundtrip {
             .arg(sig_path.to_str().unwrap())
             .assert()
             .success()
+            .stderr(predicate::str::contains(message_size.clone()))
             .stdout(predicate::str::contains("Signature written to"));
 
         // Verify
         kylix()
-            .args(["verify", "--pub"])
+            .args(["--verbose", "verify", "--pub"])
             .arg(tmp.path().join("key.pub").to_str().unwrap())
             .arg("-i")
             .arg(msg_path.to_str().unwrap())
@@ -355,6 +358,7 @@ mod sign_verify_roundtrip {
             .arg(sig_path.to_str().unwrap())
             .assert()
             .success()
+            .stderr(predicate::str::contains(message_size))
             .stdout(predicate::str::contains("Signature is valid"));
     }
 
@@ -371,6 +375,97 @@ mod sign_verify_roundtrip {
     #[test]
     fn test_ml_dsa_87_roundtrip() {
         test_ml_dsa_roundtrip("ml-dsa-87", b"Test message for ML-DSA-87");
+    }
+
+    #[test]
+    fn ml_dsa_streams_empty_and_multi_chunk_messages() {
+        test_ml_dsa_roundtrip("ml-dsa-44", &[]);
+        let message: Vec<u8> = (0..2 * 65536 + 1).map(|i| (i % 251) as u8).collect();
+        test_ml_dsa_roundtrip("ml-dsa-65", &message);
+        test_ml_dsa_roundtrip("ml-dsa-87", &message[..65536]);
+    }
+
+    #[test]
+    fn ml_dsa_checks_every_chunk_against_a_one_shot_signature() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let (sk, pk) = MlDsa65::keygen(&mut rand::rng()).unwrap();
+        let mut message = vec![0x5a; 2 * 65536 + 1];
+        let signature = MlDsa65::sign(&sk, &message).unwrap();
+        fs::write(dir.join("key.pub"), hex::encode(pk.as_bytes())).unwrap();
+        fs::write(dir.join("sig"), hex::encode(signature.as_bytes())).unwrap();
+        let verify = |bytes: &[u8]| {
+            fs::write(dir.join("message"), bytes).unwrap();
+            kylix()
+                .args(["verify", "--pub"])
+                .arg(dir.join("key.pub"))
+                .arg("-s")
+                .arg(dir.join("sig"))
+                .arg("-i")
+                .arg(dir.join("message"))
+                .assert()
+        };
+        verify(&message).success();
+        for offset in [0, 65536, 2 * 65536] {
+            message[offset] ^= 1;
+            verify(&message)
+                .failure()
+                .stderr(predicate::str::contains("Signature verification failed."));
+            message[offset] ^= 1;
+        }
+    }
+
+    #[test]
+    fn signing_read_error_preserves_existing_output() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        kylix()
+            .args(["keygen", "-a", "ml-dsa-65", "-o"])
+            .arg(dir.join("key"))
+            .assert()
+            .success();
+        let sig = dir.join("sig");
+        fs::write(&sig, b"keep this output").unwrap();
+        kylix()
+            .args(["sign", "--key"])
+            .arg(dir.join("key.sec"))
+            .arg("-i")
+            .arg(dir)
+            .arg("-o")
+            .arg(&sig)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Failed to read input file"));
+        assert_eq!(fs::read(&sig).unwrap(), b"keep this output");
+    }
+
+    #[test]
+    fn malformed_ml_dsa_signature_is_rejected_before_opening_the_message() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        kylix()
+            .args(["keygen", "-a", "ml-dsa-44", "-o"])
+            .arg(dir.join("key"))
+            .assert()
+            .success();
+        let mut signature = vec![0; MlDsa44::SIGNATURE_SIZE];
+        *signature.last_mut().unwrap() = 255;
+        fs::write(dir.join("sig"), hex::encode(signature)).unwrap();
+        kylix()
+            .args(["--verbose", "verify", "--pub"])
+            .arg(dir.join("key.pub"))
+            .arg("-s")
+            .arg(dir.join("sig"))
+            .arg("-i")
+            .arg(dir.join("missing"))
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "Signature size: {} bytes",
+                MlDsa44::SIGNATURE_SIZE
+            )))
+            .stderr(predicate::str::contains("Signature verification failed."))
+            .stderr(predicate::str::contains("Failed to read input file").not());
     }
 
     #[test]

@@ -7,7 +7,9 @@ use std::path::Path;
 use zeroize::Zeroizing;
 
 use crate::cli::{Algorithm, OutputFormat, KEY_ENCODING_HINT};
-use crate::io::{decode_input, encode_output, require_pem_label, ArtifactOutput, InputFormat};
+use crate::io::{
+    decode_input, encode_output, require_pem_label, stream_message, ArtifactOutput, InputFormat,
+};
 
 const SIGNING_KEY_LABELS: [&str; 2] = [
     Algorithm::MlDsa65.info().sec_label,
@@ -91,73 +93,46 @@ pub(crate) fn cmd_sign(
             ),
         ],
     )?;
-    let mut message = Vec::new();
-    message
-        .try_reserve(input_capacity(&input_file)?)
-        .context("Failed to reserve message buffer")?;
-    input_file
-        .read_to_end(&mut message)
-        .context("Failed to read input file")?;
 
-    if verbose {
-        eprintln!("Message size: {} bytes", message.len());
+    macro_rules! sign_ml_dsa {
+        ($module:ident) => {{
+            let sk = ml_dsa::$module::SigningKey::from_bytes(&sk_bytes)
+                .map_err(|e| anyhow::anyhow!("Invalid signing key: {:?}", e))?;
+            drop(sk_bytes);
+            let mut signing = sk.signing_context();
+            let len = stream_message(&mut input_file, |chunk| signing.update(chunk))
+                .context("Failed to read input file")?;
+            let sig = signing
+                .finish()
+                .map_err(|e| anyhow::anyhow!("Signing failed: {:?}", e))?;
+            (sig.as_bytes().to_vec(), len)
+        }};
     }
 
-    let sig_bytes: Vec<u8> = match algo {
-        Algorithm::MlDsa44 => dsa_sign!(ml_dsa::ml_dsa_44, ml_dsa::MlDsa44, sk_bytes, message),
-        Algorithm::MlDsa65 => dsa_sign!(ml_dsa::ml_dsa_65, ml_dsa::MlDsa65, sk_bytes, message),
-        Algorithm::MlDsa87 => dsa_sign!(ml_dsa::ml_dsa_87, ml_dsa::MlDsa87, sk_bytes, message),
-        Algorithm::SlhDsaShake128s => {
-            dsa_sign!(
-                slh_dsa::slh_dsa_shake_128s,
-                slh_dsa::SlhDsaShake128s,
-                sk_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake128f => {
-            dsa_sign!(
-                slh_dsa::slh_dsa_shake_128f,
-                slh_dsa::SlhDsaShake128f,
-                sk_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake192s => {
-            dsa_sign!(
-                slh_dsa::slh_dsa_shake_192s,
-                slh_dsa::SlhDsaShake192s,
-                sk_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake192f => {
-            dsa_sign!(
-                slh_dsa::slh_dsa_shake_192f,
-                slh_dsa::SlhDsaShake192f,
-                sk_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake256s => {
-            dsa_sign!(
-                slh_dsa::slh_dsa_shake_256s,
-                slh_dsa::SlhDsaShake256s,
-                sk_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake256f => {
-            dsa_sign!(
-                slh_dsa::slh_dsa_shake_256f,
-                slh_dsa::SlhDsaShake256f,
-                sk_bytes,
-                message
-            )
-        }
-        _ => bail!("Algorithm {} does not support signing", algo),
-    };
-    drop(sk_bytes); // zeroize signing key bytes immediately after signing
+    macro_rules! sign_slh_dsa {
+        ($module:ident, $scheme:ident) => {{
+            let sk = slh_dsa::$module::SigningKey::from_bytes(&sk_bytes)
+                .map_err(|e| anyhow::anyhow!("Invalid signing key: {:?}", e))?;
+            drop(sk_bytes);
+            // PRF_msg and H_msg must see the same bytes, even if the file changes.
+            let mut message = Vec::new();
+            message
+                .try_reserve(input_capacity(&input_file)?)
+                .context("Failed to reserve message buffer")?;
+            input_file
+                .read_to_end(&mut message)
+                .context("Failed to read input file")?;
+            let sig = slh_dsa::$scheme::sign(&sk, &message)
+                .map_err(|e| anyhow::anyhow!("Signing failed: {:?}", e))?;
+            (sig.as_bytes().to_vec(), message.len() as u64)
+        }};
+    }
+
+    let (sig_bytes, message_len) = dispatch_signature!(algo, sign_ml_dsa, sign_slh_dsa);
+
+    if verbose {
+        eprintln!("Message size: {} bytes", message_len);
+    }
 
     let sig_encoded = encode_output(&sig_bytes, out_format, algo.output_label());
     signature

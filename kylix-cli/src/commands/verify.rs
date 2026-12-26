@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::cli::{Algorithm, OutputFormat, KEY_ENCODING_HINT};
-use crate::io::{decode_input, require_pem_label, InputFormat};
+use crate::io::{decode_input, require_pem_label, stream_message, InputFormat};
 
 const VERIFICATION_KEY_LABELS: [&str; 2] = [
     Algorithm::MlDsa65.info().pub_label,
@@ -59,7 +59,6 @@ pub(crate) fn cmd_verify(
         eprintln!("Verification key size: {} bytes", pk_bytes.len());
     }
 
-    let message = fs::read(input).context("Failed to read input file")?;
     let sig_data = fs::read_to_string(signature).context("Failed to read signature file")?;
     let sig_bytes = decode_input(
         &sig_data,
@@ -70,94 +69,43 @@ pub(crate) fn cmd_verify(
     .bytes;
 
     if verbose {
-        eprintln!("Message size: {} bytes", message.len());
         eprintln!("Signature size: {} bytes", sig_bytes.len());
     }
 
-    let result = match algo {
-        Algorithm::MlDsa44 => {
-            dsa_verify!(
-                ml_dsa::ml_dsa_44,
-                ml_dsa::MlDsa44,
-                pk_bytes,
-                sig_bytes,
-                message
+    macro_rules! verify_ml_dsa {
+        ($module:ident) => {{
+            let pk = ml_dsa::$module::VerificationKey::from_bytes(&pk_bytes)
+                .map_err(|e| anyhow::anyhow!("Invalid verification key: {:?}", e))?;
+            let sig = ml_dsa::$module::Signature::from_bytes(&sig_bytes)
+                .map_err(|e| anyhow::anyhow!("Invalid signature: {:?}", e))?;
+            let mut verifying = pk
+                .verification_context(&sig)
+                .map_err(|_| anyhow::anyhow!("Signature verification failed."))?;
+            let file = fs::File::open(input).context("Failed to read input file")?;
+            let len = stream_message(file, |chunk| verifying.update(chunk))
+                .context("Failed to read input file")?;
+            (verifying.finish(), len)
+        }};
+    }
+
+    macro_rules! verify_slh_dsa {
+        ($module:ident, $scheme:ident) => {{
+            let pk = slh_dsa::$module::VerificationKey::from_bytes(&pk_bytes)
+                .map_err(|e| anyhow::anyhow!("Invalid verification key: {:?}", e))?;
+            let sig = slh_dsa::$module::Signature::from_bytes(&sig_bytes)
+                .map_err(|e| anyhow::anyhow!("Invalid signature: {:?}", e))?;
+            let message = fs::read(input).context("Failed to read input file")?;
+            (
+                slh_dsa::$scheme::verify(&pk, &message, &sig),
+                message.len() as u64,
             )
-        }
-        Algorithm::MlDsa65 => {
-            dsa_verify!(
-                ml_dsa::ml_dsa_65,
-                ml_dsa::MlDsa65,
-                pk_bytes,
-                sig_bytes,
-                message
-            )
-        }
-        Algorithm::MlDsa87 => {
-            dsa_verify!(
-                ml_dsa::ml_dsa_87,
-                ml_dsa::MlDsa87,
-                pk_bytes,
-                sig_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake128s => {
-            dsa_verify!(
-                slh_dsa::slh_dsa_shake_128s,
-                slh_dsa::SlhDsaShake128s,
-                pk_bytes,
-                sig_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake128f => {
-            dsa_verify!(
-                slh_dsa::slh_dsa_shake_128f,
-                slh_dsa::SlhDsaShake128f,
-                pk_bytes,
-                sig_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake192s => {
-            dsa_verify!(
-                slh_dsa::slh_dsa_shake_192s,
-                slh_dsa::SlhDsaShake192s,
-                pk_bytes,
-                sig_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake192f => {
-            dsa_verify!(
-                slh_dsa::slh_dsa_shake_192f,
-                slh_dsa::SlhDsaShake192f,
-                pk_bytes,
-                sig_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake256s => {
-            dsa_verify!(
-                slh_dsa::slh_dsa_shake_256s,
-                slh_dsa::SlhDsaShake256s,
-                pk_bytes,
-                sig_bytes,
-                message
-            )
-        }
-        Algorithm::SlhDsaShake256f => {
-            dsa_verify!(
-                slh_dsa::slh_dsa_shake_256f,
-                slh_dsa::SlhDsaShake256f,
-                pk_bytes,
-                sig_bytes,
-                message
-            )
-        }
-        _ => bail!("Algorithm {} does not support verification", algo),
-    };
+        }};
+    }
+
+    let (result, message_len) = dispatch_signature!(algo, verify_ml_dsa, verify_slh_dsa);
+    if verbose {
+        eprintln!("Message size: {} bytes", message_len);
+    }
 
     match result {
         Ok(()) => {

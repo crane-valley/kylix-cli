@@ -44,22 +44,23 @@ macro_rules! kem_decaps {
     }};
 }
 
-macro_rules! dsa_sign {
-    ($crate_:ident :: $submod:ident, $algo:ty, $sk_bytes:expr, $message:expr) => {{
-        let sk = $crate_::$submod::SigningKey::from_bytes(&$sk_bytes)
-            .map_err(|e| ::anyhow::anyhow!("Invalid signing key: {:?}", e))?;
-        let sig = <$algo>::sign(&sk, &$message)
-            .map_err(|e| ::anyhow::anyhow!("Signing failed: {:?}", e))?;
-        sig.as_bytes().to_vec()
-    }};
-}
-
-macro_rules! dsa_verify {
-    ($crate_:ident :: $submod:ident, $algo:ty, $pk_bytes:expr, $sig_bytes:expr, $message:expr) => {{
-        let pk = $crate_::$submod::VerificationKey::from_bytes(&$pk_bytes)
-            .map_err(|e| ::anyhow::anyhow!("Invalid verification key: {:?}", e))?;
-        let sig = $crate_::$submod::Signature::from_bytes(&$sig_bytes)
-            .map_err(|e| ::anyhow::anyhow!("Invalid signature: {:?}", e))?;
-        <$algo>::verify(&pk, &$message, &sig)
+// Both operations must make the same choice between streaming and buffered input.
+macro_rules! dispatch_signature {
+    ($algorithm:expr, $ml:ident, $slh:ident) => {{
+        use $crate::cli::Algorithm;
+        match $algorithm {
+            Algorithm::MlDsa44 => $ml!(ml_dsa_44),
+            Algorithm::MlDsa65 => $ml!(ml_dsa_65),
+            Algorithm::MlDsa87 => $ml!(ml_dsa_87),
+            Algorithm::SlhDsaShake128s => $slh!(slh_dsa_shake_128s, SlhDsaShake128s),
+            Algorithm::SlhDsaShake128f => $slh!(slh_dsa_shake_128f, SlhDsaShake128f),
+            Algorithm::SlhDsaShake192s => $slh!(slh_dsa_shake_192s, SlhDsaShake192s),
+            Algorithm::SlhDsaShake192f => $slh!(slh_dsa_shake_192f, SlhDsaShake192f),
+            Algorithm::SlhDsaShake256s => $slh!(slh_dsa_shake_256s, SlhDsaShake256s),
+            Algorithm::SlhDsaShake256f => $slh!(slh_dsa_shake_256f, SlhDsaShake256f),
+            other @ (Algorithm::MlKem512 | Algorithm::MlKem768 | Algorithm::MlKem1024) => {
+                ::anyhow::bail!("Algorithm {} is not a signature algorithm", other)
+            }
+        }
     }};
 }
