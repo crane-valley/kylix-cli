@@ -2,6 +2,7 @@ import csv
 from collections import Counter
 from contextlib import redirect_stdout
 from io import StringIO
+from itertools import permutations
 import random
 import subprocess
 import unittest
@@ -156,6 +157,25 @@ class EvidenceTests(unittest.TestCase):
                 patch("benchmark_recheck.schedule", return_value=check.QUARTER * check.QUARTERS):
             results = check.recheck(cases, run, csv.writer(StringIO()), random.Random(0))
         self.assertEqual(list(results), ["large", "small"])
+
+    def test_control_order_does_not_discard_a_case_that_fits_the_budget(self):
+        # 48 slots per side take 594 s. Running BBBB before AAAA can make a
+        # projection from the remaining block count alone exceed 600 s.
+        cases = {"double": check.Screen(375_000_000, 750_000_000, (2,)),
+                 "other": check.Screen(10, 11, (1.1,))}
+
+        def run(name, slot, timeout):
+            nonlocal now
+            now += 4.125 if slot == "A" else 8.25
+            return 1
+
+        for group in sorted(set(permutations(check.QUARTER))):
+            now = 0
+            with self.subTest(group=group), patch("benchmark_recheck.monotonic", side_effect=lambda: now), \
+                    patch("benchmark_recheck.schedule", return_value=group * check.QUARTERS):
+                result = check.recheck(cases, run, csv.writer(StringIO()), random.Random(0))
+                self.assertEqual(list(result), ["double"])
+                self.assertEqual(now, 594)
 
     def test_comparable_cases_get_priority_and_early_stop_leaves_time_for_others(self):
         cases = {"changed": check.Screen(1, 5, (5,), changed=True),

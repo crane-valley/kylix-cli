@@ -145,10 +145,17 @@ def recheck(cases, run, writer, rng, *, budget_seconds=DEFAULT_MINUTES * 60):
             blocks.append((order, r))
             # Each mixed block runs both binaries twice. Use at least three
             # before yielding time so a single cold start cannot set the pace.
-            if order in ("ABBA", "BAAB") and next_cost <= deadline - now:
+            if next_cost > deadline - now:
+                continue
+            if order in ("ABBA", "BAAB"):
                 mixed_durations.append(now - block_start)
-                if len(mixed_durations) >= 3 and median(mixed_durations) * (BLOCKS - i) > deadline - now:
-                    break
+            # A quarter contains one control per binary. With an odd number
+            # complete, the remaining slots are not balanced between A and B.
+            controls = i - len(mixed_durations)
+            if controls % 2 or len(mixed_durations) < 3:
+                continue
+            if median(mixed_durations) * (BLOCKS - i) > deadline - now:
+                break
         else:
             results[name] = summarize(blocks)
     return results
