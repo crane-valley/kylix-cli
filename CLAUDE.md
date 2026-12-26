@@ -60,7 +60,7 @@ keygen, encaps, decaps, sign, verify, info, completions, bench (feature-gated)
 - commands/: files for most subcommands (bench is in bench.rs, feature-gated)
 - io.rs: hex/base64/PEM encode/decode with zeroization, atomic output files
 - io/windows_secret.rs: the only `unsafe` (Windows owner-only file creation)
-- macros.rs: 6 dispatch macros (kem_keygen!, dsa_keygen!, etc.) to deduplicate match arms
+- macros.rs: algorithm dispatch, with a shared ML-DSA and SLH-DSA selection for signing and verification
 
 ### Benchmarking (kylix-bench crate)
 

@@ -110,6 +110,12 @@ kylix encaps --pub kem.pub --secret-file sender.secret
 
 ### Sign/Verify (ML-DSA, SLH-DSA)
 
+ML-DSA signing and verification read the message in 64 KiB chunks. Message
+buffering stays bounded as the file grows. Verification checks the signature
+structure before opening the message. The current SLH-DSA signing and
+verification APIs take the whole message. In particular, signing needs the
+same bytes for two separate hashes.
+
 ```sh
 # Create a file to sign
 echo "hello" > document.txt
