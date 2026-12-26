@@ -142,6 +142,21 @@ class EvidenceTests(unittest.TestCase):
                                    csv.writer(StringIO()), random.Random(0))
         self.assertIn("single", result)
 
+    def test_one_delayed_block_does_not_drop_a_case_in_a_busy_queue(self):
+        now = 0
+        durations = iter([16] * 4 + [0.1] * 188)
+
+        def run(*args):
+            nonlocal now
+            now += next(durations)
+            return 1
+
+        cases = {"large": check.Screen(1, 3, (3,)), "small": check.Screen(1, 2, (2,))}
+        with patch("benchmark_recheck.monotonic", side_effect=lambda: now), \
+                patch("benchmark_recheck.schedule", return_value=check.QUARTER * check.QUARTERS):
+            results = check.recheck(cases, run, csv.writer(StringIO()), random.Random(0))
+        self.assertEqual(list(results), ["large", "small"])
+
     def test_comparable_cases_get_priority_and_early_stop_leaves_time_for_others(self):
         cases = {"changed": check.Screen(1, 5, (5,), changed=True),
                  "control": check.Screen(1, 4, (4,), control=True),
@@ -158,6 +173,6 @@ class EvidenceTests(unittest.TestCase):
         with patch("benchmark_recheck.monotonic", side_effect=lambda: now), \
                 patch("benchmark_recheck.schedule", return_value=check.QUARTER * check.QUARTERS):
             results = check.recheck(cases, run, csv.writer(StringIO()), random.Random(0))
-        self.assertEqual(calls[:8], ["large"] * 8)
-        self.assertEqual(calls[8:104], ["small"] * 96)
+        self.assertEqual(calls[:12], ["large"] * 12)
+        self.assertEqual(calls[12:108], ["small"] * 96)
         self.assertEqual(list(results), ["small", "changed", "control"])

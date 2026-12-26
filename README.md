@@ -213,9 +213,9 @@ recheck. Each PR job spends up to ten minutes on rechecks. Comparable
 cases that at least doubled go first. Other triggered cases follow in
 order of estimated cost, with larger increases breaking ties. Optional
 calibration, controls and changed workloads have lower priority. The job
-uses observed costs after two mixed blocks and after each complete group.
-It only drops a running case early if another case could use the remaining
-time. Cases that cannot finish get a `(budget)` suffix.
+uses the median runtime of at least three mixed blocks to estimate the
+remaining cost. It only drops a running case early if another case could
+use the remaining time. Cases that cannot finish get a `(budget)` suffix.
 
 A warning and a same-repository PR comment require a repeated slowdown
 **and** a median increase of at least 100% in both passes. If a comparable

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import hashlib
 from io import StringIO
 import json
+from math import ceil
 import os
 from pathlib import Path
 import platform
@@ -243,16 +244,15 @@ def report(summary, raw, suites, cases, selected, checks, minutes):
         print(f"The {minutes}-minute recheck budget did not cover every case. "
               "Estimates exclude process setup and sampling overruns.\n", file=summary)
         for name in sorted(selected.keys() - checks.keys()):
-            cost = estimate(selected[name]) / 60
-            if cost > EXTENDED_MINUTES:
+            seconds = ceil(estimate(selected[name]))
+            if seconds > EXTENDED_MINUTES * 60:
                 advice = "Measure separately. The estimate exceeds even the extended budget."
-            elif cost <= minutes and len(selected) > 1:
-                advice = "Use a focused filter to avoid competing for time with other cases."
-            elif minutes < EXTENDED_MINUTES:
-                advice = "For this case, select 60 minutes for the manual recheck."
             else:
-                advice = "Measure separately. This case did not finish within 60 minutes."
-            print(f"- `{name}` (estimated {cost:.2f} min) — {advice}", file=summary)
+                advice = ("If this case needs more time, select 60 minutes for the manual recheck."
+                          if minutes < EXTENDED_MINUTES else "Measure separately if 60 minutes is insufficient.")
+                if seconds <= minutes * 60 and len(selected) > 1:
+                    advice = "If other cases took time away from this one, use a focused filter. " + advice
+            print(f"- `{name}` (estimated {seconds} s) — {advice}", file=summary)
         print(file=summary)
     if checks:
         print("ABBA and BAAB run in shuffled order. A/A and B/B compare each binary to itself. "

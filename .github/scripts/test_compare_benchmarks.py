@@ -193,30 +193,41 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "budget"):
             self.run_workflow(105, 105)
 
-    @patch("benchmark_recheck.estimate", return_value=601)
-    @patch("compare_benchmarks.estimate", return_value=601)
+    @patch("benchmark_recheck.estimate", return_value=600.1)
+    @patch("compare_benchmarks.estimate", return_value=600.1)
     def test_unchecked_doubling_emits_only_a_notice(self, report_cost, recheck_cost):
         row = self.run_workflow(201, 201)
         self.assertEqual(row["status"], "Inconclusive (budget)")
         self.assertEqual(row["advisory"], "False")
         self.assertIn("::notice::ML-DSA-44/sign needs manual review", self.log)
         summary = Path("summary").read_text(encoding="utf-8")
-        self.assertIn("estimated 10.02 min", summary)
+        self.assertIn("estimated 601 s", summary)
         self.assertIn("select 60 minutes", summary)
         self.assertNotIn("focused filter", summary)
         self.env["RECHECK_MINUTES"] = "60"
         Path("summary").write_text("")
         self.assertEqual(self.run_workflow(201, 201)["status"], "Repeated slowdown")
 
-    @patch("benchmark_recheck.estimate", return_value=3601)
-    @patch("compare_benchmarks.estimate", return_value=3601)
+    @patch("benchmark_recheck.estimate", return_value=3600.1)
+    @patch("compare_benchmarks.estimate", return_value=3600.1)
     def test_too_slow_for_either_budget(self, report_cost, recheck_cost):
         row = self.run_workflow(250, 250)
         self.assertEqual(row["status"], "Inconclusive (budget)")
         summary = Path("summary").read_text(encoding="utf-8")
+        self.assertIn("estimated 3601 s", summary)
         self.assertIn("Measure separately", summary)
         self.assertNotIn("select 60 minutes", summary)
         self.assertNotIn("focused filter", summary)
+
+    def test_competing_cases_get_conditional_budget_advice(self):
+        times = {"one": 100, "two": 200}
+        suites = {r: bench.Suite(r, binaries(r), dict.fromkeys(times, "ml_dsa")) for r in bench.REVISIONS}
+        cases = {k: bench.Screen(v, v * 2, (2,)) for k, v in times.items()}
+        for minutes, fallback in [(10, "select 60 minutes"), (60, "Measure separately")]:
+            summary = StringIO()
+            self.assertFalse(bench.report(summary, StringIO(), suites, cases, cases, {}, minutes))
+            self.assertIn("If other cases took time", summary.getvalue())
+            self.assertIn(fallback, summary.getvalue())
 
     def test_unchanged_executable_takes_precedence_over_source_changes(self):
         b = self.builds["base"]["ml_dsa"]

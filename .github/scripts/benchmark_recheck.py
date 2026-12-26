@@ -143,20 +143,12 @@ def recheck(cases, run, writer, rng, *, budget_seconds=DEFAULT_MINUTES * 60):
             writer.writerow([name, i, order, *times, 100 * (r - 1), round(now - start, 3)])
             print(f"Block {i} {order} {name} {' '.join(map(str, times))}", flush=True)
             blocks.append((order, r))
-            # Yield time only if a later case could use it. Two mixed blocks
-            # reduce the impact of cold starts. Whole groups include controls.
-            if next_cost > deadline - now:
-                continue
-            if order in ("ABBA", "BAAB"):
+            # Each mixed block runs both binaries twice. Use at least three
+            # before yielding time so a single cold start cannot set the pace.
+            if order in ("ABBA", "BAAB") and next_cost <= deadline - now:
                 mixed_durations.append(now - block_start)
-            if i % len(QUARTER) == 0:
-                cost = (now - started) / i
-            elif len(mixed_durations) >= 2:
-                cost = median(mixed_durations)
-            else:
-                continue
-            if cost * (BLOCKS - i) > deadline - now:
-                break
+                if len(mixed_durations) >= 3 and median(mixed_durations) * (BLOCKS - i) > deadline - now:
+                    break
         else:
             results[name] = summarize(blocks)
     return results
