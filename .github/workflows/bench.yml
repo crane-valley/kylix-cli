@@ -27,7 +27,11 @@ on:
         default: '4'
         options: ['4', '2', '6', '12']
       full:
-        description: Use full Criterion defaults for a focused comparison
+        description: Use full Criterion defaults for the initial pairs
+        type: boolean
+        default: false
+      recheck_all:
+        description: Recheck all matched cases within the time budget (use a focused filter)
         type: boolean
         default: false
 
@@ -111,17 +115,23 @@ jobs:
           BASE_SHA: ${{ steps.revisions.outputs.base }}
           PAIRS: ${{ inputs.pairs || '4' }}
           FULL: ${{ inputs.full && 'true' || 'false' }}
+          RECHECK_ALL: ${{ inputs.recheck_all && 'true' || 'false' }}
           BENCH_FILTER: ${{ inputs.filter }}
           RUSTUP_TOOLCHAIN: stable
         run: |
           uname -sm
           rustc -Vv
-          python3 tools/.github/scripts/compare_benchmarks.py
+          python3 -B tools/.github/scripts/compare_benchmarks.py
       - name: Upload paired measurements
+        if: ${{ !cancelled() && (success() || hashFiles('pairs.csv') != '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-output-${{ matrix.platform }}
-          path: pairs.csv
+          path: |
+            pairs.csv
+            blocks.csv
+            results.csv
+            run.json
           if-no-files-found: error
           retention-days: 7
 
@@ -151,7 +161,7 @@ jobs:
           if [[ "$ARM" == true ]]; then platforms+=(arm64-linux); fi
           if [[ "$MAC" == true ]]; then platforms+=(arm64-macos); fi
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --body "Median paired time increased by at least 100% on ${platforms[*]}. [View results]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            --body "A benchmark took at least twice as long in both the initial pairs and a same-runner recheck on ${platforms[*]}. Review the controls and workload for commit $GITHUB_SHA. [View results]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)."
 
   external-tool-compare:
     if: github.event_name == 'pull_request'

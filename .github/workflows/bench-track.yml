@@ -34,6 +34,7 @@ jobs:
       - name: Run benchmarks
         shell: bash
         run: |
+          echo 'These are single-revision measurements. Hosts and load can vary across commits. Use the **Benchmarks** workflow to check a suspected slowdown on one runner.' >> "$GITHUB_STEP_SUMMARY"
           # rust-cache restores target/criterion as directories without their files, and
           # Criterion then prints a baseline load error into the middle of each bencher line.
           rm -rf target/criterion

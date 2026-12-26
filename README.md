@@ -186,32 +186,83 @@ Reports remain available for seven days as
 
 #### Comparing two CLI revisions in CI
 
-Open the **Benchmarks** run on a PR and read the **Compare** job summaries
-for Linux x86-64, Linux ARM64 and Apple Silicon. Each job compares the
-GitHub test merge commit against its first parent, the exact base before
-applying the PR. Both revisions build on the same runner with their own
-lockfiles. Each job runs four pairs in alternating order, with 250 ms of
-warm-up, one second of measurement and 20 samples per benchmark per run.
+Open **Benchmarks → Compare** on a PR for Linux x86-64, Linux ARM64 or
+Apple Silicon. Each job builds the GitHub test merge and its first parent
+once on the same runner, with separate locked builds. Each invocation
+uses a fresh Criterion directory.
 
-The change column is the median of `(candidate / base − 1) × 100` across
-pairs. Negative means faster. Check the range and faster-pair count before
-interpreting small differences. Added and removed benchmarks have no ratio.
-If the benchmark code changed, check that like-named cases still measure
-the same work. A median paired increase of at least 100% triggers a
-warning and a comment on same-repository PRs. This is advisory.
+**Read the assessment before interpreting a percentage.** The initial
+screen alternates which revision runs first over four pairs. Each run
+uses a 250 ms warm-up, a one-second measurement target and 20 samples.
+The screen shows the median of `(candidate / base − 1) × 100` across pairs,
+their range and the number of faster pairs. Negative means faster. Added
+and removed cases have no ratio.
 
-To repeat a comparison, go to **Actions → Benchmarks → Run workflow** on
-`main`. Enter two full lowercase commit SHAs from `kylix-cli` and choose a platform.
-For example, to repeat the Apple Silicon comparison of ML-KEM-512 key
-generation and ML-KEM-1024 encapsulation, choose `arm64-macos`, set the
-filter to `^(ML-KEM-512/keygen|ML-KEM-1024/encaps)$`, select 12 pairs
-and enable full Criterion defaults. Leave the filter empty for the full
-suite. Full Criterion defaults across all cases and 12 pairs can take
-more than an hour. Each `bench-output-<platform>` artifact contains `pairs.csv` with
-the exact revisions, order and raw times in ns/iter for seven days.
+| Assessment | Interpretation |
+|---|---|
+| Screen only | The screen was below 3% and no recheck completed. Small regressions may go undetected. |
+| Inconclusive | The increase did not repeat reliably or the recheck budget ran out. |
+| Repeated slowdown | The increase cleared both checks on this runner. Inspect the workload and repeat on another runner before attributing a cause. |
+| No repeated slowdown | The screen was below 3% and the forced recheck did not find a consistent increase. |
+| Recheck only | A forced recheck found an increase that the screen missed. |
+| Control only / Control signal | Same commit or identical executable. A signal means the recheck rule would have fired even on this control. |
+| Check workload | The benchmark target or its source file changed. Compare the workloads manually. A signal means the recheck cleared the numerical threshold. |
 
-The **Benchmark Track** workflow on `main` still publishes historical
-results. Its measurements may come from different runners.
+A screen increase of **at least 3%** triggers a fresh, case-by-case
+recheck. Each job spends up to ten minutes on rechecks, prioritizing
+comparable cases by decreasing screen ratio before controls and changed
+workloads. The job checks its time estimate after the first mixed block
+and each complete group. Cases that cannot finish within the remaining
+budget get a `(budget)` suffix.
+
+A warning and a same-repository PR comment require a repeated slowdown
+**and** a median increase of at least 100% in both passes. If a comparable
+case takes at least twice as long in the screen but runs out of recheck
+time, a separate notice requests manual review. Timing signals are
+advisory. Invalid measurements fail the job.
+
+<details>
+<summary>How the recheck distinguishes noise from a repeated change</summary>
+
+Each case runs in four shuffled groups. Each group contains two ABBA
+blocks, two BAAB blocks and one each of AAAA and BBBB, where A is base
+and B is candidate. Each slot runs only that case, with 50 ms of warm-up,
+a 200 ms measurement target, 10 samples and 1,000 resamples. Slow cases
+can take longer. The initial pairs never enter the recheck statistics.
+
+For each mixed block we divide the geometric mean of the two B times
+by that of the two A times. For a control we compare the middle slots
+to the outer slots of the same executable. Each control's noise estimate
+is the median of `max(ratio, 1 / ratio) − 1` over its four blocks.
+
+A repeated slowdown requires the screen threshold and **at least 15 of 16**
+mixed blocks strictly above **both** 3% and the larger control estimate.
+The displayed median interval spans ranks 4 through 13 of 16, with 97.9%
+nominal coverage for independent blocks. Shared-runner measurements can
+be correlated. The controls capture time variation within a job. They
+cannot exclude persistent differences between builds or hosts. The
+workload check compares the target name and its root Rust source file.
+Review any changes to shared helpers, inputs or build settings separately.
+
+</details>
+
+To investigate, choose **Actions → Benchmarks → Run workflow** on `main`.
+Enter two full lowercase CLI commit SHAs and a platform. For example,
+choose `arm64-macos`, filter to `^ML-DSA-44/sign$`, select 12 pairs and
+enable **Recheck all matched cases** to see controls even for a quiet
+screen. Enter the same SHA twice for a calibration run. Full Criterion
+defaults apply only to the initial pairs. A full unfiltered 12-pair
+screen can take more than an hour.
+
+Each `bench-output-<platform>` artifact keeps the original `pairs.csv`
+with SHAs, order and ns/iter, plus `blocks.csv` with raw recheck slots,
+`results.csv` with assessments, and `run.json` with environment, settings
+and executable fingerprints for seven days. Use completed job results
+for interpretation. Failed jobs can retain partial evidence.
+
+**Benchmark Track** publishes single-revision history on `main`. Separate
+points can come from different hosts. Use the same-runner comparison
+above to investigate a change.
 
 ### Shell Completions
 
