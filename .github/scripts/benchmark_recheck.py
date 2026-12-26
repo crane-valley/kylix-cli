@@ -10,7 +10,8 @@ from time import monotonic
 
 SCREEN_RATIO = 1.03
 ADVISORY_RATIO = 2.0
-BUDGET_SECONDS = 600
+DEFAULT_MINUTES = 10
+EXTENDED_MINUTES = 60
 WARMUP, MEASUREMENT, SAMPLES = 0.05, 0.2, 10
 OPTIONS = ["--warm-up-time", str(WARMUP), "--measurement-time", str(MEASUREMENT),
            "--sample-size", str(SAMPLES), "--nresamples", "1000"]
@@ -102,22 +103,29 @@ def estimate(screen):
     return SLOTS * (slot(screen.base_ns) + slot(screen.candidate_ns)) / 2
 
 
-def recheck(cases, run, writer, rng):
+def recheck(cases, run, writer, rng, *, budget_seconds=DEFAULT_MINUTES * 60):
     """Prioritize comparable cases and never score a partial recheck."""
     start = monotonic()
-    deadline = start + BUDGET_SECONDS
+    deadline = start + budget_seconds
     results = {}
 
     def priority(item):
         _, screen = item
-        return screen.changed or screen.control, -screen.change
+        # Protect large increases, then fit as many triggered cases as possible
+        # before spending time on optional calibration runs.
+        change = screen.change
+        if change >= ADVISORY_RATIO:
+            return screen.changed or screen.control, 0, 0, -change
+        return screen.changed or screen.control, 1 if change >= SCREEN_RATIO else 2, estimate(screen), -change
 
-    for name, screen in sorted(cases.items(), key=priority):
+    queue = sorted(cases.items(), key=priority)
+    for position, (name, screen) in enumerate(queue):
         started = monotonic()
         if estimate(screen) > deadline - started:
             continue
         blocks = []
-        first_mixed = True
+        next_cost = min((estimate(case) for _, case in queue[position + 1:]), default=float("inf"))
+        mixed_durations = []
         print(f"Rechecking {name} (screen {screen.change:.3f}x)", flush=True)
         for i, order in enumerate(schedule(rng), 1):
             block_start = monotonic()
@@ -135,15 +143,20 @@ def recheck(cases, run, writer, rng):
             writer.writerow([name, i, order, *times, 100 * (r - 1), round(now - start, 3)])
             print(f"Block {i} {order} {name} {' '.join(map(str, times))}", flush=True)
             blocks.append((order, r))
-            # Project from the first balanced block, then from all completed
-            # groups. A single same-binary control can skew the projection.
-            if first_mixed and order in ("ABBA", "BAAB"):
-                first_mixed = False
-                if (now - block_start) * (BLOCKS - i) > deadline - now:
-                    break
-            if i < BLOCKS and i % len(QUARTER) == 0:
-                if (now - started) / i * (BLOCKS - i) > deadline - now:
-                    break
+            # Yield time only if a later case could use it. Two mixed blocks
+            # reduce the impact of cold starts. Whole groups include controls.
+            if next_cost > deadline - now:
+                continue
+            if order in ("ABBA", "BAAB"):
+                mixed_durations.append(now - block_start)
+            if i % len(QUARTER) == 0:
+                cost = (now - started) / i
+            elif len(mixed_durations) >= 2:
+                cost = median(mixed_durations)
+            else:
+                continue
+            if cost * (BLOCKS - i) > deadline - now:
+                break
         else:
             results[name] = summarize(blocks)
     return results

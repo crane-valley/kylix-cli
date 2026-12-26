@@ -15,7 +15,8 @@ import subprocess
 import tempfile
 
 from benchmark_recheck import (
-    ADVISORY_RATIO, BUDGET_SECONDS, OPTIONS, SCREEN_RATIO, Screen, assess, recheck,
+    ADVISORY_RATIO, DEFAULT_MINUTES, EXTENDED_MINUTES, OPTIONS, SCREEN_RATIO, Screen,
+    assess, estimate, recheck,
 )
 from compare_external import cpu_model
 
@@ -34,6 +35,7 @@ class Binary:
     path: Path
     digest: str
     source: str
+    cwd: Path
 
 
 @dataclass
@@ -70,11 +72,13 @@ def build(rev, target_dir):
         name = target["name"]
         path = Path(message["executable"]).resolve(strict=True)
         source = Path(target["src_path"]).resolve(strict=True)
+        cwd = Path(message["manifest_path"]).resolve(strict=True).parent
+        checkout = Path(rev).resolve()
         if (name in binaries or not path.is_relative_to(target_dir.resolve())
-                or not source.is_relative_to(Path(rev).resolve())):
+                or not source.is_relative_to(checkout) or not cwd.is_relative_to(checkout)):
             raise ValueError(f"Unexpected benchmark artifact for {name}")
         binaries[name] = Binary(path, hashlib.sha256(path.read_bytes()).hexdigest(),
-                                hashlib.sha256(source.read_bytes()).hexdigest())
+                                hashlib.sha256(source.read_bytes()).hexdigest(), cwd)
     if binaries.keys() != set(TARGETS):
         raise ValueError(f"Unexpected benchmark targets for {rev}: {sorted(binaries)}")
     return binaries
@@ -103,12 +107,12 @@ def sample(root, rev, binary, options, *, timeout=None):
     with tempfile.TemporaryDirectory(dir=root) as home:
         result = subprocess.run(
             [str(binary.path), "--bench", "--output-format", "bencher", "--noplot", *options],
-            cwd=Path(rev) / "kylix-bench", env=dict(os.environ, CRITERION_HOME=home),
-            capture_output=True, text=True, timeout=timeout,
+            cwd=binary.cwd, env=dict(os.environ, CRITERION_HOME=home),
+            capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
         )
         if result.returncode:
             raise RuntimeError(f"Criterion failed on {rev} ({binary.path.name}, exit {result.returncode}): "
-                               f"{result.stderr[-2000:]!r}")
+                               f"{(result.stderr or result.stdout)[-2000:]!r}")
         return result.stdout
 
 
@@ -171,7 +175,7 @@ def write_pairs(pairs, raw, suites):
     return cases
 
 
-def targeted(root, suites, selected):
+def targeted(root, suites, selected, seed, budget_seconds):
     def run(name, slot, timeout):
         rev = "base" if slot == "A" else "candidate"
         binary = suites[rev].binary(name)
@@ -184,14 +188,14 @@ def targeted(root, suites, selected):
     with open("blocks.csv", "w", newline="") as raw:
         writer = csv.writer(raw)
         writer.writerow(["benchmark", "block", "order", "ns1", "ns2", "ns3", "ns4", "change_pct", "elapsed_s"])
-        return recheck(selected, run, writer, random.Random(os.environ.get("GITHUB_RUN_ID")))
+        return recheck(selected, run, writer, random.Random(seed), budget_seconds=budget_seconds)
 
 
 def pct(ratio):
     return 100 * (ratio - 1)
 
 
-def report(summary, raw, suites, cases, selected, checks):
+def report(summary, raw, suites, cases, selected, checks, minutes):
     base, candidate = suites["base"], suites["candidate"]
     writer = csv.writer(raw)
     writer.writerow(["benchmark", "status", "screen_pct", "recheck_pct", "low_pct", "high_pct",
@@ -219,7 +223,7 @@ def report(summary, raw, suites, cases, selected, checks):
         elif (not screen.control and not screen.changed and screen.change >= ADVISORY_RATIO
               and evidence is None):
             print(f"::notice::{name} needs manual review. The screen time at least doubled, "
-                  "but the recheck exceeded its budget. No slowdown confirmed.")
+                  "but the recheck did not finish within budget. No slowdown confirmed.")
         stats = ([pct(evidence.change), pct(evidence.low), pct(evidence.high),
                   pct(evidence.base_noise), pct(evidence.candidate_noise), evidence.above]
                  if evidence else [None] * 6)
@@ -236,8 +240,20 @@ def report(summary, raw, suites, cases, selected, checks):
           "A control or workload signal means the recheck passed the numerical threshold "
           "but the comparison needs manual review.\n", file=summary)
     if len(selected) != len(checks):
-        print("The recheck budget was insufficient. Rerun the unconfirmed cases with a focused filter.\n",
-              file=summary)
+        print(f"The {minutes}-minute recheck budget did not cover every case. "
+              "Estimates exclude process setup and sampling overruns.\n", file=summary)
+        for name in sorted(selected.keys() - checks.keys()):
+            cost = estimate(selected[name]) / 60
+            if cost > EXTENDED_MINUTES:
+                advice = "Measure separately. The estimate exceeds even the extended budget."
+            elif cost <= minutes and len(selected) > 1:
+                advice = "Use a focused filter to avoid competing for time with other cases."
+            elif minutes < EXTENDED_MINUTES:
+                advice = "For this case, select 60 minutes for the manual recheck."
+            else:
+                advice = "Measure separately. This case did not finish within 60 minutes."
+            print(f"- `{name}` (estimated {cost:.2f} min) — {advice}", file=summary)
+        print(file=summary)
     if checks:
         print("ABBA and BAAB run in shuffled order. A/A and B/B compare each binary to itself. "
               "Median intervals use ranks 4–13 of 16 (97.9% nominal coverage for independent "
@@ -255,6 +271,10 @@ def main():
     count = int(os.environ["PAIRS"])
     if count not in (2, 4, 6, 12):
         raise ValueError("Choose 2, 4, 6 or 12 pairs")
+    minutes = int(os.environ.get("RECHECK_MINUTES", DEFAULT_MINUTES))
+    if minutes not in (DEFAULT_MINUTES, EXTENDED_MINUTES):
+        raise ValueError("Choose a 10 or 60 minute recheck budget")
+    seed = f"{os.environ.get('GITHUB_RUN_ID', 'local')}:{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
     shas = []
     for rev in REVISIONS:
         actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=rev, text=True).strip()
@@ -286,12 +306,12 @@ def main():
             "run_id": os.environ.get("GITHUB_RUN_ID"), "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
             "pairs": count, "screen_ratio": SCREEN_RATIO,
             "screen_options": options, "recheck_options": OPTIONS, "recheck_all": force,
-            "budget_seconds": BUDGET_SECONDS, "selected": sorted(selected),
+            "budget_seconds": minutes * 60, "recheck_seed": seed, "selected": sorted(selected),
             "revisions": {rev: suite.metadata() for rev, suite in suites.items()},
         }
         Path("run.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         try:
-            checks = targeted(root, suites, selected)
+            checks = targeted(root, suites, selected, seed, minutes * 60)
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 print(heading, file=summary)
@@ -303,7 +323,7 @@ def main():
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary, \
             open("results.csv", "w", newline="") as raw:
         print(heading, file=summary)
-        alert = report(summary, raw, suites, cases, selected, checks)
+        alert = report(summary, raw, suites, cases, selected, checks, minutes)
     if alert:
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"{os.environ['PLATFORM']}=true", file=out)

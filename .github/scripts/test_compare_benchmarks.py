@@ -20,7 +20,7 @@ def output(value, name=CASE):
 
 
 def binaries(rev):
-    return {name: bench.Binary(Path(rev, name), rev + name, name) for name in bench.TARGETS}
+    return {name: bench.Binary(Path(rev, name), rev + name, name, Path(rev, "moved")) for name in bench.TARGETS}
 
 
 class ComparisonTests(unittest.TestCase):
@@ -38,16 +38,21 @@ class ComparisonTests(unittest.TestCase):
             root = Path(tmp).resolve()
             target = root / "target"
             target.mkdir()
+            manifest = root / "moved" / "Cargo.toml"
+            manifest.parent.mkdir()
+            manifest.touch()
             records = [{"reason": "build-finished"}]
             for name in bench.TARGETS:
                 (target / name).write_bytes(b"exe")
                 (root / name).write_bytes(b"source")
                 records.append({"reason": "compiler-artifact", "executable": str(target / name),
+                                "manifest_path": str(manifest),
                                 "target": {"kind": ["bench"], "src_path": str(root / name), "name": name}})
             run.return_value = "\n".join(map(json.dumps, records))
             built = bench.build(tmp, target)
             self.assertEqual(set(built), set(bench.TARGETS))
             self.assertEqual(built["ml_dsa"].path, target / "ml_dsa")
+            self.assertEqual(built["ml_dsa"].cwd, manifest.parent)
             self.assertIn("--locked", run.call_args.args[0])
             self.assertIn("--no-run", run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs["env"]["CARGO_TARGET_DIR"], str(target))
@@ -65,12 +70,20 @@ class ComparisonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
             pairs = bench.measure(tmp, suites, 4, ["ML-DSA"], filtered=True)
         calls = run.call_args_list
+        self.assertTrue(all(c.kwargs["cwd"].name == "moved" for c in calls))
         self.assertEqual([c.kwargs["cwd"].parent.name for c in calls[::3]],
                          ["base", "candidate", "candidate", "base"] * 2)
         self.assertEqual(len({c.kwargs["env"]["CRITERION_HOME"] for c in calls}), 24)
         self.assertTrue(all("--bench" in c.args[0] and c.args[0][-1] == "ML-DSA" for c in calls))
         self.assertEqual(len(pairs), 4)
         self.assertEqual(suites["base"].targets, {CASE: "ml_dsa"})
+
+    @patch("compare_benchmarks.subprocess.run")
+    def test_failed_run_surfaces_exit_code_and_stdout_when_stderr_is_empty(self, run):
+        run.return_value = subprocess.CompletedProcess([], 9, "failed to start", "")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(
+                RuntimeError, "exit 9.*failed to start"):
+            bench.sample(tmp, "base", binaries("base")["ml_dsa"], bench.SHORT)
 
     @patch("compare_benchmarks.sample")
     def test_missing_inconsistent_and_duplicate_cases(self, sample):
@@ -97,7 +110,7 @@ class ComparisonTests(unittest.TestCase):
         suites = {rev: bench.Suite(rev, binaries(rev), dict.fromkeys(pairs[0][rev], "ml_dsa"))
                   for rev in bench.REVISIONS}
         cases = bench.write_pairs(pairs, raw, suites)
-        self.assertFalse(bench.report(summary, results, suites, cases, cases, {}))
+        self.assertFalse(bench.report(summary, results, suites, cases, cases, {}, 10))
         self.assertIn("+5.00% | -10.00% to +20.00% | 1/2", summary.getvalue())
         self.assertIn("Inconclusive (budget)", summary.getvalue())
         self.assertIn("Added", summary.getvalue())
@@ -123,7 +136,7 @@ class WorkflowTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(tmp.name)
-        self.env = dict(PAIRS="2", PLATFORM="arm64-macos", BASE_SHA="a", CANDIDATE_SHA="b",
+        self.env = dict(PAIRS="2", RECHECK_MINUTES="10", GITHUB_RUN_ATTEMPT="1", PLATFORM="arm64-macos", BASE_SHA="a", CANDIDATE_SHA="b",
                         BENCH_FILTER="^ML-DSA-44/sign$", FULL="true", RUNNER_TEMP=tmp.name,
                         GITHUB_STEP_SUMMARY="summary", GITHUB_OUTPUT="output",
                         RECHECK_ALL="false", GITHUB_RUN_ID="42")
@@ -149,7 +162,10 @@ class WorkflowTests(unittest.TestCase):
                     self.env["BASE_SHA"], self.env["CANDIDATE_SHA"], "rustc"]):
             bench.main()
         self.assertEqual(len(Path("pairs.csv").read_text().splitlines()), 3)
-        self.assertEqual(json.loads(Path("run.json").read_text())["pairs"], 2)
+        metadata = json.loads(Path("run.json").read_text())
+        self.assertEqual(metadata["pairs"], 2)
+        self.assertEqual(metadata["budget_seconds"], int(self.env["RECHECK_MINUTES"]) * 60)
+        self.assertEqual(metadata["recheck_seed"], "42:" + self.env["GITHUB_RUN_ATTEMPT"])
         with open("results.csv", newline="") as raw:
             row, = csv.DictReader(raw)
         self.log = log.getvalue()
@@ -170,16 +186,41 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(row["status"], "Inconclusive")
         self.assertEqual(row["advisory"], "False")
 
-    @patch("benchmark_recheck.BUDGET_SECONDS", 0)
-    def test_unchecked_doubling_emits_only_a_notice(self):
+    def test_extended_budget_and_retry_seed(self):
+        self.env.update(RECHECK_MINUTES="60", GITHUB_RUN_ATTEMPT="2")
+        self.assertEqual(self.run_workflow(105, 105)["above"], "16")
+        self.env["RECHECK_MINUTES"] = "0"
+        with self.assertRaisesRegex(ValueError, "budget"):
+            self.run_workflow(105, 105)
+
+    @patch("benchmark_recheck.estimate", return_value=601)
+    @patch("compare_benchmarks.estimate", return_value=601)
+    def test_unchecked_doubling_emits_only_a_notice(self, report_cost, recheck_cost):
         row = self.run_workflow(201, 201)
         self.assertEqual(row["status"], "Inconclusive (budget)")
         self.assertEqual(row["advisory"], "False")
         self.assertIn("::notice::ML-DSA-44/sign needs manual review", self.log)
+        summary = Path("summary").read_text(encoding="utf-8")
+        self.assertIn("estimated 10.02 min", summary)
+        self.assertIn("select 60 minutes", summary)
+        self.assertNotIn("focused filter", summary)
+        self.env["RECHECK_MINUTES"] = "60"
+        Path("summary").write_text("")
+        self.assertEqual(self.run_workflow(201, 201)["status"], "Repeated slowdown")
+
+    @patch("benchmark_recheck.estimate", return_value=3601)
+    @patch("compare_benchmarks.estimate", return_value=3601)
+    def test_too_slow_for_either_budget(self, report_cost, recheck_cost):
+        row = self.run_workflow(250, 250)
+        self.assertEqual(row["status"], "Inconclusive (budget)")
+        summary = Path("summary").read_text(encoding="utf-8")
+        self.assertIn("Measure separately", summary)
+        self.assertNotIn("select 60 minutes", summary)
+        self.assertNotIn("focused filter", summary)
 
     def test_unchanged_executable_takes_precedence_over_source_changes(self):
         b = self.builds["base"]["ml_dsa"]
-        self.builds["candidate"]["ml_dsa"] = bench.Binary(Path("new"), b.digest, "edited")
+        self.builds["candidate"]["ml_dsa"] = bench.Binary(Path("new"), b.digest, "edited", b.cwd)
         self.assertEqual(self.run_workflow(200, 200)["status"], "Control signal")
 
     def test_quiet_screen_skips_recheck(self):
@@ -202,7 +243,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.run_workflow(200, 200)["status"], "Control signal")
 
     def test_changed_benchmark_source_needs_review(self):
-        self.builds["candidate"]["ml_dsa"] = bench.Binary(Path("new"), "new", "edited")
+        self.builds["candidate"]["ml_dsa"] = bench.Binary(Path("new"), "new", "edited", Path("moved"))
         self.assertEqual(self.run_workflow(200, 200)["status"], "Check workload (signal)")
 
     def test_failed_recheck_keeps_screen_without_an_alert(self):

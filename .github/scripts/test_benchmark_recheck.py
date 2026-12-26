@@ -106,13 +106,41 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(list(result), ["y"])
         self.assertEqual(len(raw.getvalue().splitlines()), 25)
         self.assertEqual(run.call_args.args[0], "x")
-        self.assertEqual(run.call_args.args[2], check.BUDGET_SECONDS)
-        clock.side_effect = [0, 1, 1, check.BUDGET_SECONDS + 1]
+        self.assertEqual(run.call_args.args[2], 600)
+        clock.side_effect = [0, 1, 1, 601]
         self.assertFalse(check.recheck({"x": cases["x"]}, run, csv.writer(raw), random.Random(1)))
 
     def test_budget_accounts_for_slow_warmup(self):
         case = check.Screen(600_000_000, 600_000_000, (1,))
-        self.assertGreater(check.estimate(case), check.BUDGET_SECONDS)
+        self.assertGreater(check.estimate(case), 600)
+        inputs = {"slow": case}
+        run = Mock(return_value=600_000_000)
+        writer = csv.writer(StringIO())
+        self.assertFalse(check.recheck(inputs, run, writer, random.Random(0)))
+        run.assert_not_called()
+        self.assertIn("slow", check.recheck(inputs, run, writer, random.Random(0), budget_seconds=3600))
+
+    def test_large_slowdowns_first_then_cheap_triggers_before_forced_rechecks(self):
+        cases = {"costly": check.Screen(10**8, 12 * 10**7, (1.2,)),
+                 "quiet": check.Screen(100, 101, (1.01,)),
+                 "cheap": check.Screen(100, 104, (1.04,)),
+                 "double": check.Screen(10**8, 2 * 10**8, (2,))}
+        result = check.recheck(cases, lambda *args: 1, csv.writer(StringIO()), random.Random(0))
+        self.assertEqual(list(result), ["double", "cheap", "costly", "quiet"])
+
+    def test_cold_start_does_not_discard_the_only_case_that_can_finish(self):
+        durations = iter([8] * 8 + [0.1] * 88)
+        now = 0
+
+        def run(*args):
+            nonlocal now
+            now += next(durations)
+            return 1
+
+        with patch("benchmark_recheck.monotonic", side_effect=lambda: now):
+            result = check.recheck({"single": check.Screen(1, 2, (2,))}, run,
+                                   csv.writer(StringIO()), random.Random(0))
+        self.assertIn("single", result)
 
     def test_comparable_cases_get_priority_and_early_stop_leaves_time_for_others(self):
         cases = {"changed": check.Screen(1, 5, (5,), changed=True),
@@ -130,6 +158,6 @@ class EvidenceTests(unittest.TestCase):
         with patch("benchmark_recheck.monotonic", side_effect=lambda: now), \
                 patch("benchmark_recheck.schedule", return_value=check.QUARTER * check.QUARTERS):
             results = check.recheck(cases, run, csv.writer(StringIO()), random.Random(0))
-        self.assertEqual(calls[:4], ["large"] * 4)
-        self.assertEqual(calls[4:100], ["small"] * 96)
+        self.assertEqual(calls[:8], ["large"] * 8)
+        self.assertEqual(calls[8:104], ["small"] * 96)
         self.assertEqual(list(results), ["small", "changed", "control"])

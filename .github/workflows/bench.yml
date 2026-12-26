@@ -34,6 +34,11 @@ on:
         description: Recheck all matched cases within the time budget (use a focused filter)
         type: boolean
         default: false
+      recheck_minutes:
+        description: Recheck time budget in minutes (choose 60 for slow cases)
+        type: choice
+        default: '10'
+        options: ['10', '60']
 
 permissions:
   contents: read
@@ -62,7 +67,10 @@ jobs:
       matrix:
         platform: ${{ inputs.platform && fromJSON(format('["{0}"]', inputs.platform)) || fromJSON('["x86_64-linux","arm64-macos","arm64-linux"]') }}
     runs-on: ${{ matrix.platform == 'arm64-macos' && 'macos-latest' || matrix.platform == 'arm64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: ${{ inputs.full && 180 || inputs.pairs == '12' && 75 || 45 }}
+    # Preserve the original build and screen allowance when adding rechecks.
+    timeout-minutes: >-
+      ${{ inputs.recheck_minutes == '60' && (inputs.full && 240 || inputs.pairs == '12' && 135 || 105)
+          || (inputs.full && 190 || inputs.pairs == '12' && 85 || 55) }}
     env:
       # Compare the same base with and without this PR, even on a stale branch.
       CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.sha || inputs.candidate }}
@@ -116,6 +124,7 @@ jobs:
           PAIRS: ${{ inputs.pairs || '4' }}
           FULL: ${{ inputs.full && 'true' || 'false' }}
           RECHECK_ALL: ${{ inputs.recheck_all && 'true' || 'false' }}
+          RECHECK_MINUTES: ${{ inputs.recheck_minutes || '10' }}
           BENCH_FILTER: ${{ inputs.filter }}
           RUSTUP_TOOLCHAIN: stable
         run: |
@@ -161,7 +170,7 @@ jobs:
           if [[ "$ARM" == true ]]; then platforms+=(arm64-linux); fi
           if [[ "$MAC" == true ]]; then platforms+=(arm64-macos); fi
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --body "A benchmark took at least twice as long in both the initial pairs and a same-runner recheck on ${platforms[*]}. Review the controls and workload for commit $GITHUB_SHA. [View results]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)."
+            --body "A benchmark's median time at least doubled in both the initial pairs and a same-runner recheck on ${platforms[*]}. Review the controls and workload for commit $GITHUB_SHA. [View results]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)."
 
   external-tool-compare:
     if: github.event_name == 'pull_request'

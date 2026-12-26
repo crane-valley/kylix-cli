@@ -209,11 +209,13 @@ and removed cases have no ratio.
 | Check workload | The benchmark target or its source file changed. Compare the workloads manually. A signal means the recheck cleared the numerical threshold. |
 
 A screen increase of **at least 3%** triggers a fresh, case-by-case
-recheck. Each job spends up to ten minutes on rechecks, prioritizing
-comparable cases by decreasing screen ratio before controls and changed
-workloads. The job checks its time estimate after the first mixed block
-and each complete group. Cases that cannot finish within the remaining
-budget get a `(budget)` suffix.
+recheck. Each PR job spends up to ten minutes on rechecks. Comparable
+cases that at least doubled go first. Other triggered cases follow in
+order of estimated cost, with larger increases breaking ties. Optional
+calibration, controls and changed workloads have lower priority. The job
+uses observed costs after two mixed blocks and after each complete group.
+It only drops a running case early if another case could use the remaining
+time. Cases that cannot finish get a `(budget)` suffix.
 
 A warning and a same-repository PR comment require a repeated slowdown
 **and** a median increase of at least 100% in both passes. If a comparable
@@ -250,15 +252,22 @@ To investigate, choose **Actions → Benchmarks → Run workflow** on `main`.
 Enter two full lowercase CLI commit SHAs and a platform. For example,
 choose `arm64-macos`, filter to `^ML-DSA-44/sign$`, select 12 pairs and
 enable **Recheck all matched cases** to see controls even for a quiet
-screen. Enter the same SHA twice for a calibration run. Full Criterion
-defaults apply only to the initial pairs. A full unfiltered 12-pair
-screen can take more than an hour.
+screen. Enter the same SHA twice for a calibration run. Each run and
+attempt uses a separate shuffle seed. Full Criterion defaults apply
+only to the initial pairs. A full unfiltered 12-pair screen can take
+more than an hour.
+
+A focused filter helps when several cases compete for the recheck budget.
+If the estimate for a single case exceeds ten minutes, choose **60** for
+the manual recheck budget. Cases that still exceed the limit need a
+separate measurement.
 
 Each `bench-output-<platform>` artifact keeps the original `pairs.csv`
 with SHAs, order and ns/iter, plus `blocks.csv` with raw recheck slots,
 `results.csv` with assessments, and `run.json` with environment, settings
-and executable fingerprints for seven days. Use completed job results
-for interpretation. Failed jobs can retain partial evidence.
+and executable fingerprints for seven days. Even successful jobs can
+retain partial blocks for cases that ran out of time. Use `results.csv`
+to identify completed assessments. Only complete sets of 24 blocks count.
 
 **Benchmark Track** publishes single-revision history on `main`. Separate
 points can come from different hosts. Use the same-runner comparison
